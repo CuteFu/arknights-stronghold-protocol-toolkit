@@ -1,5 +1,5 @@
 [project]
-name = "arknights-garrison"
+name = "arknights-stronghold-protocol-toolkit"
 version = "0.1.0"
 requires-python = ">=3.11,<3.14"
 dependencies = ["MaaFw>=5,<7", "mcp>=1,<2", "rapidocr>=3,<4", "onnxruntime>=1,<2"]

@@ -12,7 +12,7 @@ from recognition import adjusted, crop
 from routes import round_routes
 from window import GameWindow
 
-app = FastMCP('arknights-garrison')
+app = FastMCP('arknights-stronghold-protocol-mcp')
 setup_lock = threading.Lock()
 session = None
 input_session = InputSession()

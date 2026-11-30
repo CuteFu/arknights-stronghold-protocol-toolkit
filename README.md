@@ -1,4 +1,4 @@
-# 卫戍协议本地 MCP
+# Arknights Stronghold Protocol Toolkit
 
 适用于明日方舟官方 PC 客户端当前「规程·序列 I」的单人极速模拟。MaaFramework 按窗口截图，RapidOCR 在本机识别 HUD 和商店，MCP 通过 stdio 返回 JSON。
 
@@ -8,7 +8,7 @@ uv sync --locked --python 3.13 --index https://mirrors.aliyun.com/pypi/simple/
 .\.venv\Scripts\python.exe -X utf8 server.py observe
 ```
 
-MCP 启动命令使用本目录 `.venv\Scripts\python.exe` 的绝对路径，参数为 `-X utf8` 和本目录 `server.py` 的绝对路径。重新启动 Codex 或开启新的会话后可使用 `diagnose`、`observe`、`inspect`、`apply`、`wait_for_change`、`stop`。
+MCP 服务名为 `arknights-stronghold-protocol-mcp`。启动命令使用本目录 `.venv\Scripts\python.exe` 的绝对路径，参数为 `-X utf8` 和本目录 `server.py` 的绝对路径。重新启动 Codex 或开启新的会话后可使用 `diagnose`、`observe`、`inspect`、`apply`、`wait_for_change`、`stop`。
 
 进入极速模拟后，在资源管理器中双击 `Start-Game-Input.cmd`，在 Windows 管理员确认中选择「是」，再切回游戏。Codex 调用 `start_input_session` 连接输入代理。重启 Codex、MCP 或 `live_test.py` 后，再调用同一工具即可连接原代理。代理绑定当前游戏窗口，只接受本机已认证的游戏输入。对局结束时调用 `end_input_session`（测试命令为 `live_test.py end`），关闭游戏窗口也会自动结束代理。更新输入代理本身或它加载的模板时，需要结束旧代理并重新启动一次。
 
