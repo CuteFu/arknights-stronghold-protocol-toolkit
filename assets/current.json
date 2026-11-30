@@ -1,0 +1,43 @@
+{
+  "season": "规程·序列I",
+  "map": {
+    "id": "desert-01",
+    "mode": "极速模拟",
+    "stage": "AC-TB-1",
+    "base_deployment_limit": 8,
+    "source": "https://prts.wiki/w/卫戍协议·规程/战场一览",
+    "tiles_status": "candidate_centers_only",
+    "route_grid_basis": "StrongholdAssistant expanded camera, pending live calibration",
+    "tiles": [
+      {"id":"H1", "terrain":"high", "point":[705,278], "grid":[0,0], "drop_point":[715,387], "orientation_center":[722,322]},
+      {"id":"H2", "terrain":"high", "point":[696,358], "grid":[0,1], "drop_point":[693,506], "orientation_center":[715,422]},
+      {"id":"H3", "terrain":"high", "point":[685,443], "grid":[0,2], "drop_point":[692,565], "orientation_center":[700,528]},
+      {"id":"H4", "terrain":"high", "point":[1012,352], "grid":[3,1], "drop_point":[1115,470], "orientation_center":[1082,420]},
+      {"id":"H5", "terrain":"high", "point":[1208,357], "grid":[5,1], "drop_point":[1280,455], "orientation_center":[1308,421]},
+      {"id":"G1", "terrain":"ground", "point":[670,530], "grid":[0,3]},
+      {"id":"G2", "terrain":"ground", "point":[790,531], "grid":[1,3]},
+      {"id":"G3", "terrain":"ground", "point":[797,446], "grid":[1,2], "drop_point":[790,531], "orientation_center":[831,527]},
+      {"id":"G4", "terrain":"ground", "point":[806,358], "grid":[1,1], "drop_point":[805,452], "orientation_center":[835,422]},
+      {"id":"G5", "terrain":"ground", "point":[811,282], "grid":[1,0]},
+      {"id":"G6", "terrain":"ground", "point":[1208,282], "grid":[5,0], "drop_point":[1280,350], "orientation_center":[1299,320]},
+      {"id":"B1", "terrain":"high", "point":[1168,436], "grid":[4,2], "drop_point":[1215,539], "orientation_center":[1218,527], "boss_only":true},
+      {"id":"B2", "terrain":"high", "point":[1168,352], "grid":[4,1], "drop_point":[1215,443], "orientation_center":[1208,420], "boss_only":true}
+    ]
+  },
+  "units": {
+    "灰喉":{"class":"狙击", "battle_role":"damage", "bond":"精准", "tier":1, "block":1, "trait":"获得时精准层数+2", "skill":null, "source":"in_game"},
+    "拜松":{"class":"重装", "battle_role":"block", "bond":"炎", "tier":1, "block":3, "trait":"获得时炎层数+2", "skill":null, "source":"in_game"},
+    "褐果":{"class":"医疗", "battle_role":"heal", "bond":"聚合", "tier":1, "block":1, "trait":"获得时聚合层数+2", "skill":null, "source":"in_game"},
+    "摆渡人":{"class":"近卫", "battle_role":"damage", "bonds":["坚守","不屈"], "tier":1, "block":2, "trait":"获得时坚守和不屈各+1层", "skill":null, "source":"in_game"},
+    "深靛":{"class":"术师", "bond":"伊比利亚", "tier":1, "skill":null},
+    "卡达":{"class":"术师", "bond":"奥术", "tier":1, "skill":null}
+  },
+  "enemies": {
+    "源石虫":{"role":"ground", "trait":null, "source":"in_game"},
+    "萨卡兹枯朽战士":{"role":"ground", "trait":"被击倒时释放污染秽蚀，使周围我方持续损失生命", "source":"in_game"}
+  },
+  "equipment": {
+    "虹彩活血饮料":{"effect":"携带者无法被治疗，每秒回复75点生命值", "source":"in_game"},
+    "人事部文档":{"effect":"装备时销毁，最大可部署人数变为9", "deployment_limit_override":9, "source":"StrongholdAssistant data/equipment.json"}
+  }
+}
