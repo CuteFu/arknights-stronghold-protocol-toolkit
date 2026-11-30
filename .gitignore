@@ -1,0 +1,8 @@
+.venv/
+.local/
+debug/
+__pycache__/
+*.pyc
+.env
+.env.*
+/NVIDIA Corporation/
