@@ -7,11 +7,13 @@ from pathlib import Path
 
 import cv2
 
+from server import (record_plan, record_reflection, placement_options, compare_lineup, configure_simulation, get_round_routes, scan_state, scan_items, resume, suspend, finish, restart, past_matches, scan_board,
+                    scan_bench, inspect_operator, inspect_enemy, inspect)
 from battle import Action
 from defense import Placement
 from recognition import adjusted
 from server import (apply, battle, end_input_session, input_session, observe, opening, prepare_round,
-                    round_ledger, scout_wave, start_input_session)
+                    round_ledger, scout_wave, select_strategy, start_input_session, strategy_catalog)
 
 LOG = Path(__file__).parent / '.local' / 'pilot-timing.jsonl'
 
@@ -22,10 +24,20 @@ def execute(cmd):
         return start_input_session()
     if op == 'end':
         return end_input_session()
+    readers = {'record_plan': record_plan, 'record_reflection': record_reflection, 'placement_options': placement_options, 'compare_lineup': compare_lineup, 'configure_simulation': configure_simulation, 'get_round_routes': get_round_routes, 'scan_state': scan_state, 'scan_items': scan_items, 'suspend': suspend, 'resume': resume,
+               'finish': finish, 'restart': restart, 'past_matches': past_matches, 'inspect': inspect,
+               'scan_board': scan_board, 'scan_bench': scan_bench, 'inspect_operator': inspect_operator,
+               'inspect_enemy': inspect_enemy}
+    if op in readers:
+        return readers[op](**cmd)
     if op == 'state':
         return observe()
     if op == 'scout':
         return scout_wave()
+    if op == 'strategy_catalog':
+        return strategy_catalog()
+    if op == 'select_strategy':
+        return select_strategy(**cmd)
     if op == 'opening':
         return opening(**cmd)
     if op == 'prepare':
@@ -49,7 +61,7 @@ def execute(cmd):
         h, w = frame.shape[:2]
         return input_session.request({'op': op, 'size': [w, h], **cmd})
     if op == 'wait_round':
-        boss_round = cmd['after'] == 9
+        boss_round = battle().simulation.is_leader(cmd['after'])
         timeout = float(cmd.get('timeout', 180 if boss_round else 65))
         deadline = time.monotonic() + min(timeout, 180 if boss_round else 100)
         same_rest_since = None

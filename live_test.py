@@ -44,7 +44,8 @@ def serve():
                     result = diagnose()
                 elif name == 'end':
                     result = end_input_session()
-                elif name in ('start', 'state', 'actions', 'frame', 'wait_round', 'scout', 'prepare', 'ledger', 'opening'):
+                elif name in ('start', 'state', 'actions', 'frame', 'wait_round', 'scout', 'prepare', 'ledger', 'opening',
+                              'record_plan', 'record_reflection', 'placement_options', 'compare_lineup', 'configure_simulation', 'get_round_routes', 'strategy_catalog', 'select_strategy', 'scan_state', 'inspect', 'scan_items', 'suspend', 'resume', 'finish', 'restart', 'past_matches', 'scan_board', 'scan_bench', 'inspect_operator', 'inspect_enemy'):
                     result = execute(command.copy())
                 else:
                     raise ValueError('unsupported_live_test_command')
@@ -89,6 +90,9 @@ def command_line(args):
         return args[0]
     command, *values = args
     try:
+        if command == 'configure_simulation' and len(values) in (1, 2):
+            return json.dumps({'command': command, 'mode': values[0],
+                               'level': int(values[1]) if len(values) == 2 else None})
         if command == 'step':
             request_id, revision, action, *fields = values
             options = dict(field.split('=', 1) for field in fields)
@@ -100,12 +104,12 @@ def command_line(args):
         if command == 'wait_round':
             after, timeout = values
             return json.dumps({'command': command, 'after': int(after), 'timeout': float(timeout)})
-        if command in ('start', 'state', 'frame', 'diagnose', 'end', 'scout', 'prepare', 'ledger', 'opening') and not values:
+        if command in ('start', 'state', 'frame', 'diagnose', 'end', 'scout', 'prepare', 'ledger', 'opening', 'strategy_catalog') and not values:
             return json.dumps({'command': command})
     except ValueError:
         pass
     raise SystemExit('Usage: live_test.py state | start | frame | diagnose | end | scout | prepare | ledger | '
-                     'wait_round AFTER SECONDS | step ID REV OP [KEY=VALUE ...] | < JSON')
+                     'configure_simulation MODE [LEVEL] | wait_round AFTER SECONDS | step ID REV OP [KEY=VALUE ...] | < JSON')
 
 
 if __name__ == '__main__':

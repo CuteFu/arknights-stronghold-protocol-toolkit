@@ -65,7 +65,7 @@ def main():
             record('purchase_precondition_failed', before=before)
             return
         before['funds'] = funds
-        before['round'] = observer.number(crop(detail, HUD['round']), 1, 9)
+        before['round'] = observer.round_number(detail)
         target = ((x+x2)//2, 1021)
     elif before['phase'] != 'rest' or not before['shop_open']:
         record('expected_open_shop', before=before)

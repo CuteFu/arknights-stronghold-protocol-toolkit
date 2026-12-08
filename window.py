@@ -70,6 +70,12 @@ class GameWindow:
         self.check_foreground()
         self.check(self.controller.post_click(*point))
 
+    def wheel(self, point, steps):
+        self.check_foreground()
+        win32api.SetCursorPos(win32gui.ClientToScreen(self.hwnd, point))
+        self.check_foreground()
+        self.check(self.controller.post_scroll(0, 120 * steps))
+
     def drag(self, src, dst, duration=500):
         self.check_foreground()
         self.check(self.controller.post_swipe(*src, *dst, duration))

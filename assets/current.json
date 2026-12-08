@@ -1,5 +1,8 @@
 {
   "season": "规程·序列I",
+  "patch": "2026-12-02",
+  "assistant_revision": "384be580bb034b7db8b96c729880fc2db2e02f92",
+  "rotated_out": ["矩", "乌有"],
   "map": {
     "id": "desert-01",
     "mode": "极速模拟",
@@ -13,12 +16,15 @@
       {"id":"H2", "terrain":"high", "point":[696,358], "grid":[0,1], "drop_point":[693,506], "orientation_center":[715,422]},
       {"id":"H3", "terrain":"high", "point":[685,443], "grid":[0,2], "drop_point":[692,565], "orientation_center":[700,528]},
       {"id":"H4", "terrain":"high", "point":[1012,352], "grid":[3,1], "drop_point":[1115,470], "orientation_center":[1082,420]},
-      {"id":"H5", "terrain":"high", "point":[1208,357], "grid":[5,1], "drop_point":[1280,455], "orientation_center":[1308,421]},
-      {"id":"G1", "terrain":"ground", "point":[670,530], "grid":[0,3]},
-      {"id":"G2", "terrain":"ground", "point":[790,531], "grid":[1,3]},
+      {"id":"H5", "boss_drop_point":[1320,510], "boss_point":[1264,350], "terrain":"high", "point":[1208,357], "grid":[5,1], "drop_point":[1280,455], "orientation_center":[1308,421]},
+      {"id":"G1", "terrain":"ground", "point":[670,530], "grid":[0,3], "drop_point":[718,652], "orientation_center":[690,640]},
+      {"id":"G2", "terrain":"ground", "point":[790,531], "grid":[1,3], "drop_point":[820,656], "orientation_center":[820,640]},
       {"id":"G3", "terrain":"ground", "point":[797,446], "grid":[1,2], "drop_point":[790,531], "orientation_center":[831,527]},
       {"id":"G4", "terrain":"ground", "point":[806,358], "grid":[1,1], "drop_point":[805,452], "orientation_center":[835,422]},
-      {"id":"G5", "terrain":"ground", "point":[811,282], "grid":[1,0]},
+      {"id":"G5", "terrain":"ground", "point":[811,282], "grid":[1,0], "drop_point":[840,350], "orientation_center":[842,320]},
+      {"id":"G7", "terrain":"ground", "point":[913,282], "grid":[2,0], "drop_point":[960,350], "orientation_center":[956,320]},
+      {"id":"G8", "terrain":"ground", "point":[1012,282], "grid":[3,0], "drop_point":[1075,350], "orientation_center":[1070,320]},
+      {"id":"G9", "terrain":"ground", "point":[1110,282], "grid":[4,0], "drop_point":[1195,350], "orientation_center":[1184,320]},
       {"id":"G6", "terrain":"ground", "point":[1208,282], "grid":[5,0], "drop_point":[1280,350], "orientation_center":[1299,320]},
       {"id":"B1", "terrain":"high", "point":[1168,436], "grid":[4,2], "drop_point":[1215,539], "orientation_center":[1218,527], "boss_only":true},
       {"id":"B2", "terrain":"high", "point":[1168,352], "grid":[4,1], "drop_point":[1215,443], "orientation_center":[1208,420], "boss_only":true}
@@ -26,11 +32,11 @@
   },
   "units": {
     "灰喉":{"class":"狙击", "battle_role":"damage", "bond":"精准", "tier":1, "block":1, "trait":"获得时精准层数+2", "skill":null, "source":"in_game"},
-    "拜松":{"class":"重装", "battle_role":"block", "bond":"炎", "tier":1, "block":3, "trait":"获得时炎层数+2", "skill":null, "source":"in_game"},
-    "褐果":{"class":"医疗", "battle_role":"heal", "bond":"聚合", "tier":1, "block":1, "trait":"获得时聚合层数+2", "skill":null, "source":"in_game"},
+    "拜松":{"class":"重装", "battle_role":"block", "bond":"炎", "bonds":["炎","坚守"], "tier":1, "block":3, "trait":"获得时炎和坚守各加2层", "skill":null, "source":"in_game"},
+    "褐果":{"class":"医疗", "battle_role":"heal", "bond":"聚合", "tier":1, "block":1, "trait":"售出后下回合额外获得1资金", "skill":null, "source":"in_game"},
     "摆渡人":{"class":"近卫", "battle_role":"damage", "bonds":["坚守","不屈"], "tier":1, "block":2, "trait":"获得时坚守和不屈各+1层", "skill":null, "source":"in_game"},
     "深靛":{"class":"术师", "bond":"伊比利亚", "tier":1, "skill":null},
-    "卡达":{"class":"术师", "bond":"奥术", "tier":1, "skill":null}
+    "卡达":{"class":"术师", "bond":"奥术", "bonds":["奥术","灵巧"], "tier":1, "skill":null}
   },
   "enemies": {
     "源石虫":{"role":"ground", "trait":null, "source":"in_game"},

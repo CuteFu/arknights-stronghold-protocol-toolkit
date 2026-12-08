@@ -8,7 +8,10 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+from functools import lru_cache
+from simulation import Simulation, SPEED
 
 import win32api
 import win32event
@@ -16,10 +19,14 @@ import win32gui
 import win32process
 import winerror
 
-from recognition import SHOP_RECTS, adjusted, is_speed, rest_theme, template_matches
+from recognition import SHOP_RECTS, adjusted, Observer, rest_theme, template_matches
 from deployment import FACINGS, TILES, facing_points, has_preview
-from opening import opening_phase, opening_point
+from opening import opening_phase, opening_point, difficulty_rows, difficulty_selected, compact_roster
+from strategy import scroll_thumb
 from window import GameWindow
+from scanning import retreat_button
+from lifecycle import lifecycle_input
+from effects import item_point, strategy_source, shop_target
 
 ROOT = Path(__file__).resolve().parent
 SESSION_DIR = Path(os.environ['LOCALAPPDATA']) / 'CodexArknightsInput'
@@ -80,6 +87,7 @@ def session_path(hwnd, pid):
 class InputSession:
     def __init__(self):
         self.identity = None
+        self.simulation = SPEED
         self.guard = threading.RLock()
 
     def exchange(self, message):
@@ -90,7 +98,7 @@ class InputSession:
             with socket.create_connection(('127.0.0.1', endpoint['port']), timeout=5) as sock:
                 channel = Channel(sock)
                 try:
-                    channel.send({**message, 'token': endpoint['token']})
+                    channel.send({**message, 'mode': self.simulation.mode, 'level': self.simulation.level, 'token': endpoint['token']})
                     reply = channel.receive()
                 finally:
                     channel.close()
@@ -125,6 +133,11 @@ class InputSession:
                 self.identity = None
 
 
+@lru_cache(maxsize=1)
+def worker_observer(simulation):
+    return Observer(simulation)
+
+
 def run_input(message, assert_bound, window, templates):
     op = message.get('op')
     try:
@@ -132,19 +145,101 @@ def run_input(message, assert_bound, window, templates):
             window.check_foreground()
             frame = window.capture()
             normalized = adjusted(frame)
+            observer = worker_observer(Simulation.from_state(message))
+            if op == 'lifecycle':
+                assert_bound()
+                lifecycle_input(window, normalized, templates, message.get('action'), observer)
+                return {'status': 'ok', 'worker_pid': os.getpid()}
             if op == 'opening':
-                phase = opening_phase(normalized, templates)
+                phase = opening_phase(normalized, templates, observer)
                 if phase is None or phase != message.get('phase'):
                     raise RuntimeError('opening_phase_changed')
-                point = opening_point(phase, message.get('action'), message.get('slot'))
+                action = message.get('action')
+                if phase == 'difficulty':
+                    h, w = frame.shape[:2]
+                    if action == 'begin' and not difficulty_selected(normalized, observer):
+                        raise RuntimeError('difficulty_unverified')
+                    if action == 'choose_level':
+                        point = difficulty_rows(normalized, observer).get(observer.simulation.label)
+                        if not point:
+                            raise RuntimeError('difficulty_not_visible')
+                        assert_bound()
+                        window.click((round(point[0]*w/1920), round(point[1]*h/1080)))
+                        return {'status': 'ok', 'worker_pid': os.getpid()}
+                    if action == 'scroll_levels' and message.get('value') in (-1, 1):
+                        assert_bound()
+                        if observer.simulation == SPEED:
+                            raise RuntimeError('wrong_difficulty_menu')
+                        # Higher levels are above the centre. Selecting a neighbour recentres the list.
+                        y = 321 if message['value'] > 0 else 723
+                        window.click((round(w*1670/1920), round(h*y/1080)))
+                        return {'status': 'ok', 'worker_pid': os.getpid()}
+                if phase == 'intel' and observer.simulation != SPEED and not observer.mode_matches(normalized):
+                    raise RuntimeError('simulation_mode_mismatch')
+                if phase in ('strategy', 'strategy_selected') and action in ('wheel', 'scroll_to', 'strategy_card'):
+                    selected = phase == 'strategy_selected'
+                    first = 680 if selected else 1076
+                    h, w = frame.shape[:2]
+
+                    def pixel(x, y):
+                        return round(x*w/1920), round(y*h/1080)
+
+                    assert_bound()
+                    value = message.get('value')
+                    if type(value) != int:
+                        raise RuntimeError('strategy_coordinate_invalid')
+                    if action == 'wheel' and 1 <= abs(value) <= 12:
+                        window.wheel(pixel(first+315, 590), value)
+                    elif action == 'scroll_to' and 0 <= value <= 1000:
+                        thumb = scroll_thumb(normalized, selected)
+                        if not thumb:
+                            raise RuntimeError('scroll_thumb_missing')
+                        offset, height = thumb
+                        x = 1434 if selected else 1830
+                        window.drag(pixel(x, 157+offset+height/2),
+                                    pixel(x, 167+height/2+(885-height)*value/1000), duration=260)
+                    elif action == 'strategy_card' and 245 <= value <= 1000:
+                        col = message.get('column')
+                        if type(col) != int or not 0 <= col < 4:
+                            raise RuntimeError('strategy_column_invalid')
+                        window.click(pixel(first+210*col, value))
+                    else:
+                        raise RuntimeError('strategy_coordinate_invalid')
+                    return {'status': 'ok', 'worker_pid': os.getpid()}
+                point = opening_point(phase, action, message.get('slot'),
+                                      phase == 'roster' and compact_roster(normalized, observer))
                 assert_bound()
                 h, w = frame.shape[:2]
                 window.click((round(point[0]*w/1920), round(point[1]*h/1080)))
                 return {'status': 'ok', 'worker_pid': os.getpid()}
+            if op == 'choose_supply':
+                slot = message.get('slot')
+                cards = observer.supply(normalized)
+                if (type(slot) is not int or not 1 <= slot <= len(cards) or not cards[slot-1]['effect']
+                        or cards[slot-1]['name'] != message.get('effect')):
+                    raise RuntimeError('supply_changed')
+                assert_bound()
+                h, w = frame.shape[:2]
+                x = round((470+513*(slot-1))*w/1920)
+                if not cards[slot-1]['selected']:
+                    window.click((x, round(537*h/1080)))
+                    time.sleep(.38)
+                confirmed = observer.supply(adjusted(window.capture()))
+                if len(confirmed) != 3 or not confirmed[slot-1]['selected']:
+                    raise RuntimeError('supply_confirmation_mismatch')
+                old, new = cards[slot-1], confirmed[slot-1]
+                same_bounty = (old['kind'] == new['kind'] == '悬赏决策' and old['effect'] == new['effect']
+                               and old['name'].rstrip('I') == new['name'].rstrip('I'))
+                if new['name'] != message['effect'] and not same_bounty:
+                    raise RuntimeError('supply_confirmation_mismatch')
+                assert_bound()
+                window.click((x, round(730*h/1080)))
+                return {'status': 'ok', 'worker_pid': os.getpid()}
             if op == 'confirm_ready':
-                if not template_matches(normalized, 'ready_modal', templates['ready_modal'], .90):
+                if not any(template_matches(normalized, key, templates[key], .90)
+                           for key in ('ready_modal', 'ready_summons', 'ready_instruction')):
                     raise RuntimeError('ready_confirmation_not_detected')
-            elif not is_speed(normalized, templates) or rest_theme(normalized, templates) is None:
+            elif not observer.mode_matches(normalized) or rest_theme(normalized, templates) is None:
                 raise RuntimeError('input_requires_rest_phase')
             assert_bound()
             h, w = frame.shape[:2]
@@ -155,18 +250,77 @@ def run_input(message, assert_bound, window, templates):
                 x, y = point
                 return round(x*w/1920), round(y*h/1080)
 
-            if op == 'click' and (tuple(message.get('point', [])) in POINTS or
+            if op == 'resolve_equipment':
+                panel = observer.replacement(normalized)
+                slot = message.get('slot')
+                if (not panel or [panel['unit'],panel['incoming'],*[r['name'] for r in panel['worn']]] != message.get('panel')
+                        or slot is not None and (type(slot) is not int or slot not in (1,2))):
+                    raise RuntimeError('equipment_panel_changed')
+                if slot is not None:
+                    labels = panel.get('replacement_buttons', [])
+                    if (not panel['data'] or not all(r['data'] for r in panel['worn']) or len(labels) != 2
+                            or labels[2-slot] not in ('销毁并替换', '销毁井替换')):
+                        raise RuntimeError('equipment_replacement_unverified')
+                    if labels[slot-1] in ('销毁并替换', '销毁井替换'):
+                        assert_bound()
+                        window.click(scale((1285 if slot == 1 else 1685,893)))
+                        time.sleep(.42)
+                    # Confirm only the same unit, incoming item, worn pair and chosen slot.
+                    assert_bound()
+                    fresh = window.capture()
+                    checked = observer.replacement(adjusted(fresh))
+                    if (fresh.shape != frame.shape or not checked
+                            or [checked['unit'],checked['incoming'],*[r['name'] for r in checked['worn']]] != message['panel']
+                            or checked['replacement_buttons'][slot-1] != '确认销毁'
+                            or checked['replacement_buttons'][2-slot] not in ('销毁并替换','销毁井替换')):
+                        raise RuntimeError('equipment_confirmation_mismatch')
+                assert_bound()
+                window.click(scale((1846,284) if slot is None else (1285 if slot == 1 else 1685,893)))
+            elif op in ('item_detail', 'use_item', 'use_strategy'):
+                boss = message.get('boss', False)
+                slot = message.get('slot')
+                source = strategy_source() if op == 'use_strategy' else item_point(slot, boss)
+                kind = message.get('kind')
+                if op == 'item_detail' or (kind == 'click' and op == 'use_strategy'):
+                    window.click(scale(source))
+                elif kind == 'field' and message.get('tile') in TILES:
+                    tile = TILES[message['tile']]
+                    key = 'point' if op == 'use_strategy' else 'drop_point'
+                    point = tile.get('boss_'+key, tile[key]) if boss else tile[key]
+                    window.drag(scale(source), scale(point))
+                elif op == 'use_strategy' and kind == 'shop' and type(slot) is int and 1 <= slot <= 6:
+                    window.drag(scale(source), scale(shop_target(slot)))
+                else:
+                    raise RuntimeError('invalid_effect_target')
+            elif op == 'click' and (tuple(message.get('point', [])) in POINTS or
                                   playfield_point(message.get('point'))):
                 window.click(scale(message['point']))
-            elif op == 'drag' and all(playfield_point(message.get(k)) for k in ('from', 'to')):
+            elif op == 'drag' and playfield_point(message.get('from')) and (
+                    playfield_point(message.get('to')) or
+                    any(message.get('to') == tile['drop_point'] for tile in TILES.values())):
                 window.drag(scale(message['from']), scale(message['to']))
             elif op == 'face' and message.get('tile') in TILES and message.get('facing') in FACINGS:
                 if not has_preview(normalized, message['tile']):
                     raise RuntimeError('deployment_preview_not_detected')
                 source, target = facing_points(message['tile'], message['facing'])
                 window.drag(scale(source), scale(target))
+            elif op == 'cancel_deployment' and message.get('tile') in TILES:
+                tile = message['tile']
+                if not has_preview(normalized, tile):
+                    raise RuntimeError('deployment_preview_not_detected')
+                x, y = TILES[tile]['orientation_center']
+                window.click(scale((x-218, y-182)))
+            elif op == 'retreat' and retreat_button(normalized):
+                window.press('Q')
             elif op == 'open_shop':
-                window.press('A')
+                if observer.enemy_panel(normalized):
+                    assert_bound()
+                    window.click(scale(BUTTONS['enemy_preview']))
+                elif observer.read(normalized[975:1030,1720:1818]) == ['展开']:
+                    assert_bound()
+                    window.click(scale((1770,1005)))
+                else:
+                    window.press('A')
             elif op == 'confirm_ready':
                 window.click(scale((1444, 727)))
             else:
@@ -247,7 +401,7 @@ def launch_from_desktop():
     try:
         hwnd, pid = game_identity()
     except RuntimeError:
-        print('请先打开明日方舟并进入极速模拟。')
+        print('请先打开明日方舟并进入个人模拟。')
         return 1
     if InputSession().start()['status'] == 'ok':
         print('游戏输入程序已启动。')

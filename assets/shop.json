@@ -1,0 +1,83 @@
+{
+  "source": "Kengxxiao/ArknightsGameData zh_CN activity_table.json AUTOCHESS act3autochess V3_1_1",
+  "sha256": "60e21eae94e5343f9eb562c3bb6111aa4f003e2d676d8c95f628129e81a023c5",
+  "revision": "384be580bb034b7db8b96c729880fc2db2e02f92",
+  "speed": {
+    "1": {
+      "operators": 3,
+      "items": 1
+    },
+    "2": {
+      "operators": 4,
+      "items": 1
+    },
+    "3": {
+      "operators": 4,
+      "items": 1
+    },
+    "4": {
+      "operators": 4,
+      "items": 1
+    },
+    "5": {
+      "operators": 4,
+      "items": 1
+    },
+    "6": {
+      "operators": 5,
+      "items": 1
+    }
+  },
+  "standard": {
+    "1": {
+      "operators": 3,
+      "items": 1
+    },
+    "2": {
+      "operators": 4,
+      "items": 1
+    },
+    "3": {
+      "operators": 4,
+      "items": 1
+    },
+    "4": {
+      "operators": 5,
+      "items": 1
+    },
+    "5": {
+      "operators": 5,
+      "items": 1
+    },
+    "6": {
+      "operators": 5,
+      "items": 1
+    }
+  },
+  "sale_base": {
+    "1": {
+      "normal": 1,
+      "elite": 1
+    },
+    "2": {
+      "normal": 1,
+      "elite": 1
+    },
+    "3": {
+      "normal": 1,
+      "elite": 1
+    },
+    "4": {
+      "normal": 1,
+      "elite": 1
+    },
+    "5": {
+      "normal": 1,
+      "elite": 1
+    },
+    "6": {
+      "normal": 1,
+      "elite": 1
+    }
+  }
+}
