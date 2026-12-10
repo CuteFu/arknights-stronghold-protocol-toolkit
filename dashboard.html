@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>卫戍协议 · 对局观测</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#e7efed;--mute:#9aafaf;--aqua:#61e3cc;--line:#334044;--gold:#f8b15c}
+body{margin:0;background:#0d1215;color:var(--ink);font:14px/1.65 "Microsoft YaHei UI",sans-serif}
+main{max-width:1440px;margin:auto;padding:0 4vw 32px}
+header,nav,.row,.actions,.legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:23px 0;border-bottom:1px solid var(--line)}
+h1,h2,p{margin:0}h1{font-size:19px;font-weight:600;letter-spacing:1px}
+h1:before{content:"";display:inline-block;margin-right:12px;width:6px;height:17px;background:var(--aqua);box-shadow:5px 0 #24554d;transform:skew(-22deg)}
+h2{font-size:16px;font-weight:550}
+code,time,.num,b{font:14px "Cascadia Mono",Consolas,monospace;font-variant-numeric:tabular-nums}
+button,select{border:1px solid #415156;background:#172025;padding:8px 14px;color:inherit;font:inherit;line-height:1.3;border-radius:3px;cursor:pointer}
+button:hover,select:hover{border-color:var(--aqua)}button:disabled{opacity:.4;cursor:default}
+button.active{color:#092c28;background:var(--aqua);border-color:var(--aqua);font-weight:bold}
+#stop{color:#ff967c}.actions{margin-left:auto;gap:8px}select{max-width:100%}
+#phase,.ok{color:var(--aqua)}.warn{color:var(--gold)}
+#headline{margin:26px 0 18px;justify-content:space-between;align-items:baseline}
+#number{font:bold 42px/1.2 "Cascadia Mono",Consolas,monospace;color:var(--aqua)}
+#info{font-size:17px}#stats{gap:24px}small,.muted,time{font-size:13px;color:var(--mute)}
+#stats b{display:block;font-size:22px;color:var(--ink)}
+section{display:grid;grid-template-columns:minmax(0,1.93fr) minmax(295px,1fr);border-block:1px solid var(--line)}
+article{padding:20px 24px 20px 0}
+aside{border-left:1px solid var(--line);padding:20px 0 0 22px;min-width:0}
+#feed{height:clamp(360px,36vw,565px);overflow:auto;margin:10px 0;scrollbar-width:thin;padding-right:8px}
+.step{padding:9px 0;border-top:1px solid #283337;display:flex;gap:10px;align-items:baseline}
+.step p{overflow-wrap:anywhere;flex:1}.step small{white-space:nowrap}.decision{display:block;padding:12px 0}
+.decision p{margin-top:5px;color:#d3dede}
+canvas{display:block;width:100%;margin:18px 0 12px;cursor:crosshair;background:#11191d}
+.legend{gap:15px;color:var(--mute);font-size:12px;margin-left:auto}
+#detail{color:var(--aqua);min-height:26px}
+#metrics{color:var(--mute);padding:14px 0;border-top:1px solid var(--line);margin-top:12px;line-height:2}
+nav{gap:6px;margin-top:20px}nav button{flex:1;min-width:38px;padding:8px}
+#latest{flex:none;padding:8px 18px}footer{margin-top:14px;color:var(--mute)}
+@media(max-width:880px){section{display:block}article{padding-right:0}aside{padding:14px 0;border-left:none;border-top:1px solid var(--line)}#feed{height:320px}.actions,.legend{margin-left:0}#stats{gap:15px}#stats b{font-size:18px}header{gap:10px}}
+</style>
+<main>
+<header><h1>卫戍协议 · 对局观测</h1><span id="phase">连接中</span>
+<div class="actions"><select id="run" aria-label="选择对局"></select><button id="pause" disabled>暂停</button><button id="resume" disabled>继续</button><button id="stop" disabled>停止</button></div></header>
+<div class="row" id="headline"><div class="row"><span id="number"></span><div><div id="info"></div><small id="subtitle"></small></div></div><div class="row" id="stats"></div></div>
+<section><article>
+<div class="row"><h2>部署与路线</h2><select id="variant" aria-label="预测路线组"></select><div class="legend"><span style="color:#f8b15c">━ 地面</span><span style="color:#b19dff">┄ 空中</span><span style="color:#ff846e">━ 领袖</span><span class="ok">▨ 攻击范围</span></div></div>
+<canvas id="field" width="1080" height="506" aria-label="部署格与候选路线"></canvas>
+<div id="detail"></div><div id="metrics"></div></article>
+<aside><div class="row"><h2>决策与回执</h2><small id="count"></small></div><div id="feed"></div></aside></section>
+<nav id="rounds" aria-label="回合回放"></nav>
+<footer id="notice"></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const node=(tag,value,cls='')=>{const el=document.createElement(tag);el.textContent=value;el.className=cls;return el}
+const ops={buy:'购买',deploy:'部署',swap:'替换',ready:'准备开战',confirm_ready:'确认开战',sell:'出售',upgrade:'升级商店',refresh:'刷新',retreat:'撤下',open_shop:'展开商店',close_shop:'收起商店',rotate:'转向',move:'移动',use_item:'使用道具',use_strategy:'发动策略',choose_supply:'选择补给',swap_field:'交换站位',confirm_purchase:'确认购买'}
+let run='',round=0,selected='',data,origin,seq=0,signature=''
+function draw(){
+ const canvas=$('field'), ctx=canvas.getContext('2d'), cells=data.layout.cells||{}
+ const variant=data.layout.variants?.[$('variant').value], chosen=cells[selected]
+ const size=112, left=148, top=29
+ origin={size,left,top}
+ ctx.clearRect(0,0,1080,506)
+ ctx.textAlign='center';ctx.textBaseline='middle'
+ for(let i=-1;i<=7;i++)for(let j=0;j<4;j++){
+  const x=left+i*size,y=top+j*size
+  const cell=Object.values(cells).find(c=>c.grid[0]===i&&c.grid[1]===j)
+  ctx.fillStyle=cell?(cell.terrain==='high'?'#2e3f47':'#202e33'):'#162024'
+  ctx.fillRect(x+2,y+2,108,108)
+  if(chosen?.reach.some(([a,b])=>a===i&&b===j)){
+   ctx.fillStyle='#195147';ctx.fillRect(x+2,y+2,108,108)
+   ctx.strokeStyle='#317464';ctx.lineWidth=1
+   for(let t=0;t<=210;t+=12){
+    ctx.beginPath();ctx.moveTo(x+2+Math.max(0,t-108),y+2+Math.min(t,108))
+    ctx.lineTo(x+2+Math.min(t,108),y+2+Math.max(0,t-108));ctx.stroke()
+   }
+  }
+ }
+ for(const route of variant?.routes||[]){
+  ctx.lineWidth=route.boss?7:4;ctx.strokeStyle=route.boss?'#ff846e':route.motion==='fly'?'#b19dff':'#f8b15c'
+  ctx.setLineDash(route.motion==='fly'?[9,8]:[])
+  for(const segment of route.segments){
+   ctx.beginPath()
+   segment.forEach(({col,row},i)=>ctx[i?'lineTo':'moveTo'](left+col*size,top+row*size))
+   ctx.stroke()
+  }
+ }
+ ctx.setLineDash([])
+ for(const spot of variant?.bossSpots||[]){
+  ctx.fillStyle='#ff846e';ctx.beginPath();ctx.arc(left+spot.col*size,top+spot.row*size,14,0,Math.PI*2);ctx.fill()
+ }
+ for(const [id,c] of Object.entries(cells)){
+  const x=left+c.grid[0]*size,y=top+c.grid[1]*size
+  ctx.fillStyle='#a1b6b9';ctx.font='17px Consolas';ctx.fillText(id,x+22,y+17)
+  if(!c.unit)continue
+  ctx.fillStyle=id===selected?'#64e5cd':'#bcdbd8';ctx.fillRect(x+7,y+28,98,62)
+  ctx.fillStyle='#102723';ctx.font='bold 21px Microsoft YaHei';ctx.fillText(c.unit,x+56,y+51,92)
+  ctx.font='bold 22px Consolas';ctx.fillText((c.elite?'★ ':'')+({east:'→',west:'←',north:'↑',south:'↓'}[c.facing]||''),x+56,y+76)
+ }
+ $('detail').textContent=chosen?.unit?selected+'  '+chosen.unit+' · '+(chosen.reach.length?'基础范围 '+chosen.reach.length+' 格':'暂无范围资料'):'点击已部署干员查看基础范围'
+}
+$('field').onclick=e=>{
+ const rect=e.target.getBoundingClientRect(),{size,left,top}=origin
+ const x=Math.floor(((e.clientX-rect.left)*1080/rect.width-left)/size)
+ const y=Math.floor(((e.clientY-rect.top)*506/rect.height-top)/size)
+ const id=Object.keys(data.layout.cells||{}).find(k=>data.layout.cells[k].grid.join()===[x,y].join())
+ selected=id===selected?'':id;draw()
+}
+$('variant').onchange=draw
+function options(el,values){
+ if(Array.from(el.options,o=>o.value).join()!==values.map(o=>o[0]).join())el.replaceChildren(...values.map(([v,t])=>new Option(t,v)))
+}
+function render(d){
+ if(!d.id){$('phase').textContent='暂无对局';return}
+ if(data?.id!==d.id||data?.wave.round!==d.wave.round)selected=''
+ data=d
+ const w=d.wave,t=d.telemetry,s=d.settings,paused=d.requested==='pause',ended=d.requested==='stop'
+ options($('run'),d.runs.map(id=>[id,id.slice(9)]));$('run').value=d.id
+ $('phase').textContent=(d.active&&!round?'实时 · ':'回放 · ')+(ended?'停止请求中':paused?(d.control==='paused'?'已暂停':'暂停请求中'):d.control==='focus_lost'&&d.active?'等待游戏前台':d.phase)
+ $('pause').disabled=!!round||!d.active||paused||ended;$('resume').disabled=!!round||!d.active||!paused||ended;$('stop').disabled=!!round||!d.active||ended
+ $('number').textContent=w.round?'R'+String(w.round).padStart(2,'0'):'—'
+ $('info').textContent=[s.mode==='standard'?'标准模拟 '+s.level:'极速模拟',d.strategy,w.boss].filter(Boolean).join('  /  ')
+ $('subtitle').textContent=[s.model,({normal:'常规',experiment:'实验',explore:'探索'})[s.style],s.focus,w.map_id,({completed:'通关',interrupted:'模拟中断'})[d.outcome]||d.outcome].filter(Boolean).join(' · ')
+ const seconds=ms=>(ms/1000).toFixed(1)+'s'
+ $('stats').replaceChildren(...[['生命',w.health],['金币',w.funds],['商店',w.shop_level],['部署',w.board.length],['模型用时',seconds(w.model_ms||0)],['休整耗时',w.seconds!=null?w.seconds+'s':'—']].map(([k,v])=>{
+ const el=node('div','');el.append(node('small',k),node('b',v??'—'));return el}))
+ const variants=d.layout.variants||[]
+ options($('variant'),variants.length?variants.map((v,i)=>[String(i),'预测 '+v.level]):[['','路线未知']])
+ draw()
+ const layers=Object.entries(w.observed||{}).map(([k,v])=>k+' '+v).join('　')
+ const metrics=['盟约　'+(layers||'暂未读到'),'候补　'+(Object.entries(w.reserves||{}).map(([k,v])=>k+' ×'+v).join('　')||'—')]
+ if(w.reads.length)metrics.push('界面识别均值 '+Math.round(w.reads.reduce((a,b)=>a+b,0)/w.reads.length)+' ms · '+w.reads.length+' 次')
+ const deltas=(t.layers||[]).filter(([,changes])=>Object.keys(changes||{}).length)
+ if(deltas.length)metrics.push('动作前后层数变化　'+deltas.map(([unit,changes])=>unit+' '+Object.entries(changes).map(([k,v])=>k+(v>0?'+':'')+v).join(' ')).join('　'))
+ if(t.samples)metrics.push('战斗采样 '+t.samples+' 次　歼敌 '+(t.kills??'—')+' / '+(t.total??'—')+(t.hp.length?'　领袖剩余约 '+Math.round(t.hp.at(-1)*100)+'%':''))
+ if(w.previous?.health_loss!=null)metrics.push('上轮生命损失 '+w.previous.health_loss+'　疑似离场 '+(w.previous.possible_losses.map(o=>o.unit||o.tile).join('、')||'无记录'))
+ $('metrics').replaceChildren(...metrics.map(m=>node('div',m)))
+ const feed=$('feed'),key=[d.id,w.round,w.steps.length].join()
+ if(key!==signature){
+  const bottom=feed.scrollHeight-feed.clientHeight-feed.scrollTop<25||signature.split(',')[1]!==String(w.round)
+  signature=key
+  feed.replaceChildren(...w.steps.map(a=>{
+   const el=node('div','',a.op?'step':'step decision')
+   el.append(node('time',a.at))
+   if(a.op)el.append(node('p',[ops[a.op]||a.op,a.unit,a.tile].filter(Boolean).join(' ')),node('small',a.status==='ok'?'已确认':a.status,a.status==='ok'?'ok':'warn'))
+   if(a.ms!=null)el.append(node('small','　'+seconds(a.ms)))
+   if(!a.op)el.append(node('p',a.reason||'模型已返回方案'))
+   return el
+  }))
+  if(bottom)feed.scrollTop=feed.scrollHeight
+ }
+ $('count').textContent=w.steps.filter(a=>a.status==='ok').length+' 项已确认'
+ const jump=n=>{selected='';round=n;run=n?d.id:'';refresh()}
+ $('rounds').replaceChildren(...d.rounds.map(n=>{const b=node('button',n,n===w.round?'active':'');b.onclick=()=>jump(n);return b}))
+ const last=node('button','跟随最新');last.id='latest';last.onclick=()=>jump(0);$('rounds').append(last)
+ $('notice').textContent='路线取自赛季资料，站位取自操作记录。暂停和停止在下一次操作检查时生效，继续后请切回游戏。'
+}
+async function refresh(command){
+ const id=++seq
+ try{
+  const params=new URLSearchParams({run:command?data.id:run,round})
+  if(command){params.set('command',command);params.set('launch',data.settings.control_id)}
+  const response=await fetch('/api/'+(command?'control':'state')+'?'+params,command?{method:'POST',headers:{'X-Control':'__CONTROL__'}}:{})
+  if(!response.ok)throw Error('请求未完成，请核对当前对局')
+  const result=await response.json()
+  if(id===seq)render(result)
+ }catch(e){$('notice').textContent=e.message}
+}
+$('run').onchange=e=>{run=e.target.value;round=0;selected='';refresh()}
+for(const action of ['pause','resume','stop'])$(action).onclick=()=>{if(action!=='stop'||confirm('结束本次自动操作？'))refresh(action)}
+refresh();setInterval(()=>refresh(),2200)
+</script>
+</html>

@@ -176,19 +176,27 @@ class RoundLedger:
             if event['event'] == 'action':
                 if event.get('verified') and event.get('prediction'):
                     row = dict(round=wave, unit=event.get('unit'), request_id=event.get('request_id'),
-                               slot=event.get('slot'), predicted=event['prediction'], observed=None, status='pending')
+                               slot=event.get('slot'), promoted=event.get('promoted'), predicted=event['prediction'], observed=None, status='pending')
                     rows.append(row)
                     pending.append(row)
                     other |= bool(event.get('promoted') or event['prediction'].get('free'))
                 elif event.get('op') not in ('open_shop', 'close_shop'):
                     other = True
+            if event['event'] == 'effect_layers' and pending and event.get('op') == 'buy':
+                row = pending[-1]
+                keys = row['predicted'].get('base') or {}
+                if (event['request_id'] == row['request_id'] and event.get('slot') == row['slot']
+                        and event.get('unit') == row['unit'] and keys and event.get('delta') and not row['predicted'].get('free')):
+                    row['direct_delta'] = event['delta']
+                    if event['delta'] == keys and not row.get('promoted'):
+                        row.update(status='consistent', observed=event['delta'], source='action_pair')
             if event['event'] == 'layer_read':
                 now = event['layers']
                 if prior and len(pending) == 1 and not other:
                     row = pending[0]
                     keys = row['predicted'].get('base') or {}
                     actual = {k: now[k]-prior[k] for k in keys if None not in (now.get(k), prior.get(k))}
-                    if actual:
+                    if actual and row.get('source') != 'action_pair' and not row['predicted'].get('free') and not row.get('promoted'):
                         row.update(observed=actual, status='consistent' if actual == keys else
                                    'partial' if len(actual)<len(keys) else 'conflict')
                 prior, pending, other = now, [], False
@@ -234,7 +242,9 @@ class RoundLedger:
                     row['purchases'].append({'name': event['unit'], 'kind': event.get('product_kind'),
                                              'coins': event['coins_spent'], 'promoted': event.get('promoted', False)})
         strategy = (self.latest('opening_intel') or {}).get('strategy') or {}
+        from combat_analysis import wave_report
         for row in rounds.values():
+            row['combat'] = wave_report(self, row['round'])
             previous = rounds.get(row['round']-1, {}).get('funds_before_ready')
             if previous is not None and row['funds_on_entry'] is not None:
                 row['carried'] = previous if strategy.get('name') == '利滚利' else 0
@@ -250,4 +260,5 @@ class RoundLedger:
                 'rounds': list(rounds.values()), 'board': self.board(),
                 'battle_samples': [e for e in self.events if e['event'] == 'battle_sample'
                                    and (number is None or e['round'] == number)],
+                'layer_events': [e for e in self.events if e['event']=='effect_layers' and (number is None or e['round']==number)],
                 'layer_audit': self.layer_audit(number), 'settlement': settlement}

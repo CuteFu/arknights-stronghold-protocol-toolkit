@@ -36,7 +36,19 @@ def main():
             current = target / name
             nearby = ROOT.parent / 'StrongholdAssistant' / 'data' / name
             if current.is_file():
-                data = current.read_bytes()
+                try:
+                    data = current.read_bytes()
+                except PermissionError:
+                    if name != 'sprite-model.onnx':
+                        raise
+                    data = fetch(item['download_url'])
+                    cache = ROOT / '.local' / 'model-cache' / REVISION
+                    cache.mkdir(parents=True, exist_ok=True)
+                    if hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() != item['sha']:
+                        raise ValueError(f'Git blob mismatch for {name}')
+                    cached = staged / 'verified.onnx'
+                    cached.write_bytes(data)
+                    cached.replace(cache / name)
             elif nearby.is_file():
                 data = nearby.read_bytes()
                 local_blob = b'blob ' + str(len(data)).encode() + b'\0' + data

@@ -5,6 +5,7 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
+from itertools import combinations
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -16,14 +17,16 @@ from pydantic import ValidationError
 from battle import Action
 from opening import roster_cards, roster_options, roster_verified
 from simulation import SPEED, Simulation
-from planning import guidance as mode_guidance, opportunities, sync_slots, transformation_options
-from experience import similar, review_facts, save_review
-from mechanics import shop_slots
+from planning import (compare_economy as forecast_economy, guidance as mode_guidance,
+                      opportunities, sync_slots, transformation_options)
+from experience import strategy_evidence, similar, review_facts, save_review
+from mechanics import actor_profiles, shop_slots
 from defense import Placement, estimate_coverage, growth_plan
+from combat_analysis import wave_report
 from deployment import TILES, usable_tile
 from recognition import adjusted, crop
 from routes import assistant_data, boss_details, SEASON
-from server import (placement_options, compare_lineup, configure_simulation, finish, restart, apply, battle, end_input_session, observe, opening, prepare_round, scout_wave,
+from server import (placement_options, compare_lineup, compare_economy, configure_simulation, finish, restart, apply, battle, end_input_session, observe, opening, prepare_round, scout_wave,
                     select_strategy, start_input_session)
 
 ROOT = Path(__file__).resolve().parent
@@ -37,7 +40,7 @@ SYSTEM = """
 bench 和 tracked_reserves 同时为空表示没有已知候补，不能把场上干员再次部署。出售多个同名候补之一时需明确 bench_slot。可用 op 还有 upgrade、refresh（均需 max_cost）、ready（单独回复）。
 使用当前真实卡名、槽位及价格。可先买再部署，购买组合可能出现免费招募，需要重新观察。
 候补接近满员时可单独提交sell并附expected_unit清理低价值候补，保留三连、领袖输出及关键叠层人选。候补满10人时不能买干员，优先用已有候补与道具，或做好准备。deploy 只能用于空格，替换必须使用 swap。
-优先分配阻挡、空中路线远程和治疗。部署位动态变化。领袖轮按当前地图提供的可用格子决策。remaining为0时不能直接deploy。参考coverage.boss_moves把后排输出移到当前地图可用的前排格，满员时move会自动撤下再部署。也可单独撤下再用候补填位。对比boss_swap_options。recent_changes列出本轮成功操作，避免同一格反复换回旧人。
+优先分配阻挡、空中路线远程和治疗。部署位动态变化。领袖轮按当前地图提供的可用格子决策。remaining为0时不能直接deploy。参考coverage.boss_moves把后排输出移到当前地图可用的前排格，满员时move会自动撤下再部署。也可单独撤下再用候补填位。对比boss_swap_options与coverage.after_retreat。单人覆盖且伤害缺口大时，评估增加第二、第三个输出位。additional_or_replace逐人给出增员后的队伍总秒伤和同格替换后的队伍总秒伤，当前各格秒伤见by_tile_dps。撤退只提交一个retreat，随后复读；每次仅释放一个部署位。recent_changes列出本轮成功操作，避免同一格反复换回旧人。
 若最终是固定领袖，提前在正常轮布置可以朝领袖输出的远程，并在候补保留另一名远程。
 使用planning估算达成击杀所需的持续输出秒数、优先三连和能完成盟约的候选，结合plan逐轮调整。领袖只有一名输出能覆盖时仍有伤害不足风险，尽早比较更强输出、增加覆盖人数、晋级和叠层的收益。前排附近要有治疗。参照每轮提供的领袖数据、射程分析与可操作格，兼顾这一轮的生存和最后一轮的输出。
 领袖轮若有空位，请评估候补远程上场收益。
@@ -50,10 +53,19 @@ bench 和 tracked_reserves 同时为空表示没有已知候补，不能把场�
 调度中心升级能提高后续招募的可选等阶。优先考虑免费升级；付费时比较当前补强和后续来牌，升级尽量单独提交。
 若有 pending_upgrade，上一方案的升级尚未完成。根据当前余额和价格重新决定单独升级或改用其他方案，避免重试失败的购买。
 有可用干员和空格时强烈优先部署。考虑叠层和受阻时的领袖输出，优先覆盖同一个阻挡位的治疗和输出。
+observed_layers是层数，planning.active_estimate按场上不同干员估算激活种类。满员仍可替换。领袖覆盖不足时比较future_moves与future_recruits，留意前移损失的治疗、阻挡支援和对空。领袖专用格留到对应回合。
 若保留空位、放弃免费升级或留较多资金，ready 时在 JSON 顶层附 reason 说明具体取舍。无需每轮花光。
 stalled 增加表示局面未改善，请换一种可执行方案。保留策略裁量权，路线与射程为基础估算。
+可返回 {"query":{"economy":[{"op":"hold"},{"op":"upgrade"},{"op":"sell_upgrade","unit":"候补姓名"},{"op":"refresh","count":2},{"op":"buy","slot":1}],"horizon":3}} 比较预算。结合previous_battle检查血量损失与路线缺口，血条消失只作线索。
 placement_options 列出每种站位本轮可操作的格子。可部署格为空时，可选择换人或其他动作。
 """
+
+
+STYLES = {
+    'normal': '自主权衡通关、经济和风险。',
+    'explore': '条件相近时尝试历史样本少的可行策略或阵容。根据实际来牌调整，不强求新颖。',
+    'experiment': '围绕指定问题尝试可行方案，说明观察指标。条件不符可放弃并解释，复盘说明证据与局限。'
+}
 
 
 FEATURES = ('guidance', 'memory', 'economy', 'review', 'history', 'layers', 'coverage')
@@ -66,7 +78,10 @@ def ablate(context, without):
         result.pop('pending_upgrade', None)
     elif without == 'history':
         result.pop('past_matches', None)
+        result.pop('strategy_history', None)
     elif without == 'layers' and 'economy' in result:
+        result.pop('recent_layer_changes', None)
+        result.pop('field_operators', None)
         result['economy'] = {k:v for k,v in result['economy'].items() if k not in
                              ('layer_trades','layer_basis','conditional_acquire_effects')}
     elif without == 'coverage':
@@ -80,7 +95,8 @@ def ablate(context, without):
 
 def leader_choices(context):
     coverage = context.get('coverage') or {}
-    if 'no_estimated_boss_coverage' not in (context.get('alerts') or []):
+    gap = 'no_estimated_boss_coverage' in (context.get('alerts') or [])
+    if not gap and not coverage.get('after_retreat'):
         return None
     moves = []
     seen = set()
@@ -90,7 +106,10 @@ def leader_choices(context):
             continue
         seen.add(pair)
         moves.append(candidate)
-    return dict(problem='当前没有已知攻击范围覆盖领袖。清完其他敌人仍可能超时。比较前移后的线路、治疗损失和保留原阵的理由。格数不等于伤害。',
+    problem = ('当前没有已知攻击范围覆盖领袖。比较前移后的线路、治疗损失和保留原阵的理由。' if gap else
+               '领袖仍有额外输出位。按additional_or_replace比较保留现有输出增员与同格替换，评估撤人损失。')
+    return dict(problem=problem, after_retreat=coverage.get('after_retreat'),
+                projections=(context.get('planning') or {}).get('projections'),
                 alternatives=moves[:4], uncertain=coverage.get('unknown_placements', []))
 
 
@@ -174,6 +193,9 @@ class Match:
         self.simulation = simulation
         self.without = without
         self.resumed = bool(resume)
+        self.style = 'normal'
+        self.focus = None
+        self.control_id = uuid4().hex
         self.complete_opening = False
         self.budget = budget
         self.test_id = 'deepseek-' + uuid4().hex[:10]
@@ -206,6 +228,10 @@ class Match:
             pending_round = None
             for line in self.log.read_text(encoding='utf-8').splitlines():
                 event = json.loads(line)
+                if event['event'] == 'settings':
+                    self.style = event.get('style', 'normal')
+                    self.focus = event.get('focus')
+                    self.without = event.get('without')
                 if event['event'] == 'match_bound':
                     self.run_id = event['run']
                 if event['event'] == 'round_begin':
@@ -249,9 +275,21 @@ class Match:
 
     def check_control(self):
         paused = None
+        requested = False
+        control = self.log.with_suffix('.'+self.control_id+'.control')
         while True:
-            if (ROOT/'.local'/'STOP').exists():
+            command = control.read_text('utf8') if control.is_file() else ''
+            if command == 'stop' or (ROOT/'.local'/'STOP').exists():
                 raise RuntimeError('stop_requested')
+            if command == 'pause':
+                if not requested:
+                    self.record('control', state='paused')
+                    requested = True
+                time.sleep(.25)
+                continue
+            if requested:
+                self.record('control', state='resumed')
+                requested = False
             try:
                 battle().window.check_foreground()
                 if paused is not None:
@@ -283,13 +321,21 @@ class Match:
         self.decision_id = uuid4().hex
         stage = context.get('stage')
         context = ablate({**context, **self.simulation.info(), 'budget_seconds': self.budget}, self.without)
+        if stage in ('strategy','roster','rest','retrospective'):
+            context.setdefault('play_style', dict(style=self.style, guidance=STYLES[self.style], focus=self.focus))
+        if stage == 'strategy' and self.style == 'explore' and self.without != 'history':
+            history = strategy_evidence(ROOT/'.local'/'round-ledger.jsonl',
+                self.run_id or self.test_id, self.simulation.id, 'deepseek-flash')
+            context['strategy_history'] = history
+            context['choices'] = sorted(context['choices'],
+                key=lambda card: history.get(card['name'], {}).get('samples', 0))
         guidance = '' if self.without == 'guidance' else mode_guidance(self.simulation)
         prompt = {
-            'retrospective': '仅基于已核实动作复盘。选一个有证据的回合，返回JSON含evidence_round整数和六个简短字符串situation、choice、observed、hypothesis、alternative、check。区分执行失败、随机来牌、计时和策略。不确定可写证据不足。',
+            'retrospective': '仅基于已核实动作复盘。选一个有证据的回合，返回JSON含evidence_round整数和六个简短字符串situation、choice、observed、hypothesis、alternative、check。按结算和剩余领袖生命核对目标是否达成。血条缺测时生存情况未知。区分执行失败、随机来牌、计时和策略，写出下一局可检验的不同方案。',
             'equipment_full': '装备已满。决定是否销毁旧装备以穿戴新装备。若已有确认销毁按钮，只可确认该位置或取消。返回JSON含slot和reason，slot=0表示取消，1或2表示销毁该位置的旧装备。资料不全时只能取消。',
             'supply': '根据当前阵容和效果自行选择一项战术决策、道具补给、机密商店免费装备或悬赏。悬赏比较新增敌人、对空能力、持续回合和击倒收益。仅可选有明确效果说明的卡。返回JSON含slot整数和reason。',
             'intel': '比较两侧盟约与敌方情报，输出JSON，必须含pool字段left或right及reason。',
-            'strategy': '从完整候选中选择。返回JSON，含slot整数、backups两个不同备选编号数组、reason和plan。reason和plan各限60字，比较经济成长与直接战力收益，结合领袖、盟约和实际收益，避免依赖disabled盟约，incomplete仅表示阵容不完整。manual_activation为真时评估使用条件、操作支持与收益。建议仅供参考。',
+            'strategy': '从完整候选中按原slot选择。开局场上激活盟约为0，enabled仅指本局允许出现。优先考虑play_style，探索时比较一个未试策略。返回JSON，含slot整数、backups两个不同备选编号数组、reason和plan。reason和plan各限60字，比较经济成长与直接战力收益，结合领袖、盟约和实际收益，避免依赖disabled盟约，incomplete仅表示阵容不完整。manual_activation为真时评估使用条件、操作支持与收益。建议仅供参考。',
             'correction': SYSTEM + '前一提案无法执行。禁止重复同一失败目标及槽位。若无法核对候补且只剩ready可行，可选ready。自拟合法actions和reason，或返回候选index（从0开始）和reason。结合新证据避免重复。',
             'final_ready': '已到开战时间。根据本轮实况作最后决定。若接受现有阵容，返回JSON {"actions":[{"op":"ready","override_reason":"简短说明实际覆盖与遗留风险"}]}，若必须停机则返回 {"actions":[],"reason":"原因"}。',
             'review': '复审开战前的机会，结合当前计划和时间。可维持原决定或改用合法动作。输出JSON含actions和reason。' + guidance,
@@ -316,6 +362,11 @@ class Match:
             decision = {}
         if isinstance(decision.get('content'), dict):
             decision = decision['content']
+        if isinstance(decision.get('history_refs'), list):
+            available = {e['run'] for e in context.get('past_matches', [])}
+            decision['history_refs'] = sorted({r for r in decision['history_refs'] if isinstance(r,str) and r in available})
+        else:
+            decision.pop('history_refs', None)
         self.record('decision', decision_id=self.decision_id, actor='model', stage=context.get('stage'), round=context.get('round'), context=context,
                     ms=round((time.perf_counter()-start)*1000), model=completion.get('model'),
                     usage=completion.get('usage'), output=decision)
@@ -362,6 +413,7 @@ class Match:
         opened_here = False
         selected = set()
         roster_submitted = False
+        roster_error = None
         while time.monotonic() < deadline:
             try:
                 page = self.local(opening)
@@ -440,13 +492,18 @@ class Match:
                 frame = adjusted(battle().window.capture())
                 cards = roster_cards(frame, battle().observer)
                 eligible = roster_options(cards)
-                answer = self.decide({'stage': phase, 'cards': cards, 'eligible_slots': eligible, 'boss': self.boss, 'strategy': self.strategy, 'plan': self.plan}, timeout=8)
+                groups = {tier: [list(pair) for n in range(3) for pair in combinations(slots, n)]
+                          for tier, slots in eligible.items()}
+                answer = self.decide({'stage': phase, 'cards': cards, 'eligible_slots': eligible,
+                                      'choose_one_group_per_tier': groups, 'last_rejection': roster_error, 'boss': self.boss, 'strategy': self.strategy, 'plan': self.plan}, timeout=8)
                 if not isinstance(answer.get('slots'), list):
                     continue
                 picks = list(dict.fromkeys(s for s in answer.get('slots', [])
                                           if type(s) is int and 1 <= s <= 12 and not cards[s-1]['disabled']))
                 if any(s not in eligible['V']+eligible['VI'] for s in picks) or any(
                         sum(s in possible for s in picks)>2 for possible in eligible.values()):
+                    roster_error = dict(rejected=picks, reason='每阶只能选一组。合并两组输出 slots，最多4人。')
+                    self.record('roster_rejected', **roster_error)
                     continue
                 requests = [('toggle_roster', s) for s in picks]
                 roster_page = page
@@ -713,6 +770,7 @@ class Match:
         self.record('round_resume' if original_wall_time is not None else 'round_begin', round=number)
         # A resumed single-player round gets a fresh input budget. Wall time still includes the interruption.
         view = first
+        previous_battle = wave_report(battle().ledger, number-1)
         scouted = False
         layer_key = None
         layer_revision = None
@@ -857,6 +915,11 @@ class Match:
                 intel = battle().ledger.latest('opening_intel') or {}
                 disabled = (intel.get('covenants') or {}).get('disabled', [])
                 economy.update(opportunities(view, self.strategy, disabled))
+                if self.without != 'economy' and view.get('funds') is not None:
+                    scenarios = forecast_economy(view, self.strategy, facts=economy)['scenarios']
+                    economy['budget_comparison'] = [s for s in scenarios if s['status']=='estimated'
+                        and (s['option']['op'] in ('hold','upgrade','refresh') or
+                             s.get('triple') or s.get('sale') and economy.get('upgrade_shortfall'))][:7]
                 slots = view.get('item_slots', [])
                 if slots != equipment_key:
                     held_items = []
@@ -898,9 +961,12 @@ class Match:
                     forecast = estimate_coverage(battle().catalog, report.get('map_id'), self.simulation.leader, report['boss']['id'],
                                                  [Placement.model_validate(p) for p in positions], forecast_units, self.simulation)
                     boss_forecast = [{k: variant[k] for k in ('boss_targets', 'support_at_block', 'boss_blockers_on_path',
-                                                              'healed_boss_blockers')}
+                                                              'healed_boss_blockers', 'boss_travel','stationary_spots',
+                                                              'unhealed_boss_attackers')}
                                      for variant in forecast.get('variants', [])]
                     boss_forecast.append({'by_tile': forecast.get('deployed_ranges', {}),
+                                          'future_moves': forecast.get('boss_moves', [])[:6],
+                                          'future_recruits': forecast.get('calibrated_boss_candidates', [])[:5],
                                           'future_swaps': forecast.get('boss_swap_options', [])[:5],
                                           'low_damage_risk': any(len(v['boss_targets']) < 2
                                                                  for v in forecast.get('variants', []))})
@@ -1010,13 +1076,20 @@ class Match:
                                'enemies': enemies.get('enemies', []) if scouted else [], 'last_error': self.last_error}
                     if query_result:
                         context['query_result'] = query_result if query_result.get('state_rev') == view['state_rev'] else {'status':'expired'}
+                    if previous_battle and not previous_battle.get('end_from_next_rest'):
+                        previous_battle = wave_report(battle().ledger, number-1)
+                    context['previous_battle'] = previous_battle
+                    if self.without != 'layers':
+                        context['recent_layer_changes'] = [dict(unit=e['unit'],op=e['op'],delta=e['delta'])
+                            for e in battle().ledger.events if e['event']=='effect_layers' and e['round']==number][-4:]
+                        context['field_operators'] = actor_profiles(positions, layers)
                     context['recent_changes'] = recent_changes[-6:]
                     if view.get('preview_mismatches'):
                         context['unavailable_tiles_with_actual_preview'] = view['preview_mismatches']
                     context['reward_history'] = self.reward_history
                     context['reward_reminder'] = '按效果检查持续条件、次数及已消耗情况。随机奖励以复读为准。'
                     context['coverage'] = neutral_summary(context.get('coverage') or {})
-                    if 'no_estimated_boss_coverage' in report['alerts']:
+                    if 'no_estimated_boss_coverage' in report['alerts'] or context['coverage'].get('after_retreat'):
                         context['leader_comparison'] = leader_choices(context)
                     context['equipment_choices'] = [r for k,r in self.equipment_resolutions.items() if k[0]==number]
                     context['equipment_targets'] = {t:name for t,name in occupied.items() if t in tiles}
@@ -1031,7 +1104,9 @@ class Match:
                     query = decision.get('query')
                     if isinstance(query, dict) and not query_result and left > 10:
                         try:
-                            if 'unit' in query:
+                            if 'economy' in query:
+                                response = compare_economy(view['state_rev'],query.get('horizon',3),query['economy'])
+                            elif 'unit' in query:
                                 response = placement_options(view['state_rev'], query['unit'], query.get('tile'),
                                                              query.get('facing'), query.get('source_tile'), query.get('elite') is True)
                                 if response.get('rows'):
@@ -1202,8 +1277,10 @@ class Match:
             if not ledger.latest('settlement') or ledger.latest('reflection'):
                 return
             note = self.decide(dict(stage='retrospective', facts=review_facts(ledger)), 15)
-            self.record('reflection', **save_review(ledger, 'deepseek-flash', note,
-                        self.complete_opening and not self.resumed and not self.allow_fallback))
+            from acceptance import events, provenance
+            audit = provenance(list(events(self.log)), require_review=False)
+            eligible = self.complete_opening and not self.resumed and not self.allow_fallback and audit['autonomous']
+            self.record('reflection', issues=audit['issues'], **save_review(ledger, 'deepseek-flash', note, eligible))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             self.record('reflection_failed', error=str(exc))
 
@@ -1229,6 +1306,8 @@ def main():
     parser.add_argument('--budget', type=float, default=70)
     parser.add_argument('--resume')
     parser.add_argument('--through', type=int, choices=range(1,11), help='last standard level, inclusive')
+    parser.add_argument('--style', choices=STYLES)
+    parser.add_argument('--focus', type=str.strip)
     parser.add_argument('--alternate-history', action='store_true')
     parser.add_argument('--games', type=int, default=1)
     parser.add_argument('--without', choices=FEATURES)
@@ -1237,6 +1316,10 @@ def main():
     start.add_argument('--from-home', action='store_true')
     start.add_argument('--from-settlement', action='store_true')
     args = parser.parse_args()
+    if args.resume and (args.style or args.focus or args.without):
+        parser.error('resume inherits style, focus and exclusions from the original log')
+    if bool(args.focus) != (args.style == 'experiment'):
+        parser.error('use --style experiment together with --focus')
     if args.games < 1:
         parser.error('--games must be positive')
     if (args.from_settlement or args.from_home) and args.resume:
@@ -1273,7 +1356,10 @@ def main():
                 match = Match(args.budget, without=omitted, simulation=simulation)
                 print(match.log, flush=True)
             match.allow_fallback = args.allow_ready_fallback
-            match.record('settings', build=build.hexdigest(), prompt_version='autonomy-1', allow_ready_fallback=match.allow_fallback, **simulation.info(), revision=SEASON['assistant_revision'], budget=args.budget,
+            if not args.resume:
+                match.style, match.focus = args.style or 'normal', args.focus
+            match.record('settings', style=match.style, focus=match.focus, control_id=match.control_id, pid=os.getpid(),
+                         build=build.hexdigest(), prompt_version='autonomy-2', allow_ready_fallback=match.allow_fallback, **simulation.info(), revision=SEASON['assistant_revision'], budget=args.budget,
                          model='deepseek-flash', thinking='disabled', temperature=.2, without=match.without)
             if index or args.from_settlement or args.from_home:
                 for step in ((finish, restart) if index or args.from_settlement else (restart,)):

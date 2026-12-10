@@ -285,6 +285,18 @@ def placement_options(state_rev: int, unit: str, tile: str | None = None, facing
 
 
 @app.tool()
+def compare_economy(state_rev: int, horizon: int = 3, options: list[dict] | None = None) -> dict[str, Any]:
+    """Read-only budgets. Options: hold, upgrade, sell_upgrade(unit), refresh(count), buy(slot)."""
+    from planning import compare_economy as forecast
+    current = battle()
+    with current.guard:
+        view = current.observe()
+        if view['state_rev'] != state_rev or view['phase']!='rest' or not view.get('shop_open'):
+            return dict(status='stale_state')
+        return forecast(view,current.strategy,horizon,options)
+
+
+@app.tool()
 def compare_lineup(state_rev: int, remove: list[str], add: list[str]) -> dict[str, Any]:
     """Compare hypothetical base covenant changes for removed tiles and added operator names."""
     from mechanics import compare_lineup as compare

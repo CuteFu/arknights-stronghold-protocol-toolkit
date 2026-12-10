@@ -47,7 +47,7 @@ def round_times(path, rows):
     return rest, {n: e['seconds'] for n, e in combat.items()}, corrections
 
 
-def provenance(rows):
+def provenance(rows, require_review=True):
     decisions = [r for r in rows if r['event'] == 'decision']
     models = {r.get('model') for r in decisions}
     ids = {r['decision_id'] for r in decisions if r.get('decision_id')}
@@ -66,7 +66,7 @@ def provenance(rows):
         diagnostics.append('intervention_or_resume')
     if not any(e['event']=='settlement' for e in rows):
         diagnostics.append('no_settlement')
-    if not any(e['event']=='reflection' and e.get('status')=='recorded' and e.get('eligible') for e in rows):
+    if require_review and not any(e['event']=='reflection' and e.get('status')=='recorded' and e.get('eligible') for e in rows):
         diagnostics.append('review_ineligible' if any(e['event']=='reflection' and e.get('status')=='recorded'
                                                        for e in rows) else 'no_model_review')
     settings = [e for e in rows if e['event']=='settings']
@@ -113,12 +113,15 @@ def accounting(path, rows, simulation):
         else:
             reason = 'unknown'
         scout = r.get('wave_scout',{})
-        by_round[n] = dict(entry=r['funds_on_entry'],spent=r['confirmed_spend'],sale_income=r['sale_income'],
+        by_round[n] = dict(combat=r.get('combat'), entry=r['funds_on_entry'],spent=r['confirmed_spend'],sale_income=r['sale_income'],
             balance=balance, unused=reason, purchases=r['purchases'], mystery_delta=r.get('unattributed_delta'),
             scout=scout.get('status'), panel_closed=scout.get('panel_closed'), alerts=r.get('preflight',{}).get('alerts',[]))
     timing = [e for e in ledger.events if e['event']=='timing']
     calls = [c for e in timing for c in e.get('ocr', []) if 'ms' in c]
+    paired = [e for e in ledger.events if e['event']=='effect_layers']
     return dict(run=run, rounds=by_round, layer_audit=summary['layer_audit'],
+                paired_reads=len(paired), paired_with_delta=sum(bool(e.get('delta')) for e in paired),
+                paired_ms=distribution(e['read_ms'] for e in paired),
                 capture_ms=distribution(e['capture_ms'] for e in timing),
                 recognition_ms=distribution(e['recognition_ms'] for e in timing),
                 ocr_ms=distribution(c['ms'] for c in calls if not c.get('hit')),
@@ -209,7 +212,7 @@ def report(path):
                 settlement = dict(settlement, raw_rounds=settlement.get('rounds_cleared'), rounds_cleared=final['rounds_cleared'],
                                   corrected_from=evidence.name)
     settings = next((e for e in rows if e['event']=='settings'), {})
-    cohort = [settings.get(k) for k in ('build','revision','model','temperature','budget','without','prompt_version','thinking','allow_ready_fallback')]
+    cohort = [settings.get(k) for k in ('build','revision','model','temperature','budget','without','prompt_version','thinking','allow_ready_fallback','style','focus')]
     return {**simulation.info(), 'cohort': cohort, 'diagnostics': diagnostics(rows), 'accounting': accounting(path, rows, simulation),
             'action_ms': distribution(a['duration_ms'] for r in rows if r['event']=='action_receipt'
                                       for a in r.get('completed',[]) if 'duration_ms' in a),

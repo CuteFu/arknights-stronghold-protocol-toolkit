@@ -127,7 +127,7 @@ def opportunities(view, strategy=None, disabled=()):
                                 affordable=funds is not None and funds >= price,
                                 expected_reward='晋级并检查免费招募'))
     cost = view.get('upgrade_cost')
-    refresh = view.get('refresh_cost')
+    refresh = 0 if view.get('free_refresh') else view.get('refresh_cost')
     level = view.get('shop_level')
     gap = max(0, cost-funds) if None not in (cost, funds, level) and level < 6 else None
     sales = [{'unit': name, 'copies': count, 'breaks_pair': counts[name] == 2,
@@ -173,6 +173,70 @@ def opportunities(view, strategy=None, disabled=()):
             'income_basis': '极速模拟历史实收估算，未含额外收益' if speed else '标准模式基础收入表，第7轮起为估算。升店价格按当前画面。',
             **({'future_income_estimate_speed': forecast,
                 'future_income_default_mode': [income.get(str(i)) for i in upcoming]} if speed else {})}
+
+
+def compare_economy(view, strategy=None, horizon=3, options=None, facts=None):
+    """Compare first decisions and future budgets under an explicit no-more-spending assumption."""
+    if type(horizon) is not int or not 1 <= horizon <= 3:
+        raise ValueError('horizon_1_to_3')
+    facts = facts or opportunities(view, strategy)
+    simulation = Simulation.from_state(view)
+    funds = view.get('funds')
+    result = dict(state_rev=view.get('state_rev'), round=view['round'], scenarios=[],
+                  assumption='表中仅执行首个方案，后续假设不再支出。收入按基础表估算，刷新后商品未知。出售需核验实际返还。')
+    if funds is None:
+        return dict(result,status='funds_unknown')
+    if options is None:
+        options = [dict(op='hold'),dict(op='upgrade'),dict(op='refresh',count=1),dict(op='refresh',count=2)]
+        options.extend(dict(op='buy',slot=c['slot']) for c in view['shop'] if c.get('name'))
+        options.extend(dict(op='sell_upgrade',unit=s['unit']) for s in facts['sale_options'])
+    if not isinstance(options,list) or len(options)>32:
+        raise ValueError('expected_up_to_32_scenarios')
+    for option in options:
+        op = option.get('op') if isinstance(option,dict) else None
+        row = dict(option=option)
+        cost = None
+        if op=='hold':
+            cost = 0
+        elif op in ('upgrade','sell_upgrade') and facts['upgrade']['next_level']:
+            cost = None if view.get('free_recruit') else view.get('upgrade_cost')
+            row['next_level'] = facts['upgrade']['next_level']
+            if op=='sell_upgrade':
+                sale = next((s for s in facts['sale_options'] if s['unit']==option.get('unit')),None)
+                row['sale'] = sale
+                if not sale or sale['elite'] or sale['estimated_balance'] is None or cost is None:
+                    cost = None
+                else:
+                    cost -= sale['estimated_balance']-funds
+        elif op=='refresh' and facts['refresh_option']:
+            count = option.get('count',1)
+            if type(count) is int and 1<=count<=10 and (count==1 or not facts['free_refresh']):
+                cost = 0 if facts['free_refresh'] else count*view['refresh_cost']
+                row['draw_probability'] = None
+                row['lost_offers'] = facts['refresh_loses']
+        elif op=='buy':
+            card = next((c for c in view['shop'] if c['slot']==option.get('slot') and c.get('name')),None)
+            if card:
+                cost = card.get('cost')
+                row['name'] = card['name']
+                row['triple'] = any(t['slots']==[card['slot']] for t in facts['triple_options'])
+        if cost is None:
+            row['status'] = 'unavailable_or_unknown'
+        elif cost>funds:
+            row.update(status='shortfall', gap=cost-funds)
+        else:
+            balance = funds-cost
+            row['expires_if_ready'] = balance if facts['expires_on_ready'] else 0
+            row['carried_with_interest'] = 0 if facts['expires_on_ready'] else balance+int(balance>=5)
+            row.update(status='estimated', net_cost=cost, balance=balance, next_budgets=[])
+            for income in facts['future_income'][:horizon-1]:
+                if income is None:
+                    break
+                carry = balance+int(balance>=5) if not facts['expires_on_ready'] else 0
+                balance = income+carry
+                row['next_budgets'].append(balance)
+        result['scenarios'].append(row)
+    return dict(result,status='estimated')
 
 
 def sync_slots(entries, reserves):

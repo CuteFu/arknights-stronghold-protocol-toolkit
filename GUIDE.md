@@ -1,6 +1,6 @@
 # 卫戍协议操作与复盘手册
 
-[返回项目首页](README.md) · [切换单人模式](#切换单人模式) · [开局与操作](#开局与操作) · [单模型对局和复盘](#单模型对局和复盘) · [开发预览](#开发预览)
+[返回项目首页](README.md) · [切换单人模式](#切换单人模式) · [开局与操作](#开局与操作) · [单模型对局和复盘](#单模型对局和复盘) · [战斗反馈与本地看板](#战斗反馈与本地看板)
 
 开发进度与验收标准见 [单模型自主决策开发计划（P1–P6）](MODEL_AUTONOMY_PLAN.md) 和 [上一轮功能与实测记录](ROADMAP.md)。
 
@@ -56,7 +56,7 @@ MCP 服务名为 `arknights-stronghold-protocol-mcp`。启动命令使用本目�
 
 `prepare_round` 使用当前资料库的路线、地形与干员射程估算飞行路线覆盖、可攻击领袖的站位及治疗范围。可传界面确认过的 `boss_id` 和 `placements`。工具用逻辑棋盘估算覆盖，planning 列出三连和盟约候选、领袖基础防御、射程内各站位的单目标秒伤以及连续输出所需秒数。估算采用基础属性、技能系数、部分策略及盟约，实际输出还受转火、伪装、走位和控制影响。估算命中格只表示射程相交，不能保证伤害足够。每次 `ready` 都返回开战前检查，领袖回合遇到关键缺口会返回 `preflight_needs_review`。在有意继续的测试中用 `override_reason` 记录原因。
 
-`round_ledger` 按回合返回购买项目、实际扣款、已记录的站位和未确认的扣款。等待或观察领袖战时，本地每隔约五秒采样我方生命、敌人计数和领袖血条估值。日志在 `.local/round-ledger.jsonl`。本地测试桥提供 `scout`、`prepare` 和 `ledger`，与对应 MCP 工具共用实现。
+`round_ledger` 按回合返回购买项目、实际扣款、已记录的站位和未确认的扣款。战斗期间的观察会按约 1.5 秒的目标间隔采样我方生命、敌人计数和领袖血条估值。日志在 `.local/round-ledger.jsonl`。本地测试桥提供 `scout`、`prepare` 和 `ledger`，与对应 MCP 工具共用实现。
 
 单人限时测试可在启动输入代理并配置 `DEEPSEEK_API_KEY` 后运行 `.\.venv\Scripts\python.exe -X utf8 deepseek_test.py --budget 70`。每局的 `.local/deepseek-*.jsonl` 记录模型决策、实机动作及耗时。`round_end.seconds` 从首次观察到休整画面算到准备操作结束，`combat_seen.seconds` 算到首次识别战斗画面。后一项包含过场与轮询延迟。若中途修复程序，可用 `--resume 日志路径` 继续，当前回合的总计时包含停机时间。
 
@@ -112,11 +112,9 @@ DeepSeek 休整决策同时读取赛季干员特性、盟约激活人数及顶�
 
 `acceptance.py` 接收一份或多份对局 JSONL，统计进入战斗、商店观察、复审、已确认操作与未完成回合。`diagnostics.by_operation` 区分已确认、输入前受阻、未执行的后续动作和结果待核，`diagnostics.slow_calls` 列出耗时至少 5 秒的调用。加 `--campaign` 可分开查看到达结算、全程无中断和全程无中断且无兜底开战的局数。`round_ledger` 中的 `pending_balance_changes` 记录余额已变而效果待核的操作。`refresh_charged_reobserve_shop` 表示已扣款，先复读商品。`replay.py` 同样接收 JSONL，默认本地复算经济机会。加 `--compare --limit 30` 时，会把带原始上下文的决策重新发给 DeepSeek 做对照。复审效果可比较同一局的 initial 和 review 输出。实机对照用 `--without guidance|memory|economy|review|history|layers|coverage` 每次关闭一项。验收口径见 [ROADMAP.md](ROADMAP.md)。
 
-## 开发预览
+## 战斗反馈与本地看板
 
-以下为本地开发版的战斗反馈与看板说明。当前仓库版本尚未包含看板、对应启动器、战斗反馈扩展和下列实验参数。使用主分支时，请按上文的日志复盘流程操作。
-
-### 战斗反馈与本地看板
+安装依赖并同步赛季后，双击 `Start-Dashboard.exe` 即可启动服务并打开浏览器。该启动器通过 [Windows 清单](launcher/Dashboard.manifest) 请求管理员权限，源码见 [Dashboard.cs](launcher/Dashboard.cs)。也可直接使用下方 Python 命令。
 
 在项目目录运行 `.\.venv\Scripts\python.exe -X utf8 dashboard.py`，打开 [本地看板](http://127.0.0.1:8765/)。看板从 `.local` 读取 DeepSeek 对局和回合账本。点击回合可回放部署、决策、操作回执和耗时，点击干员可查看基础射程。路线下拉框展示资料库中的候选路线。旧日志缺失的回执和血条按未知处理。
 

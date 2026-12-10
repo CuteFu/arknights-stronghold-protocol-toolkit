@@ -9,7 +9,7 @@ import onnxruntime as ort
 
 from deployment import TILES, map_tiles, usable_tile
 from recognition import ROOT, adjusted
-from routes import DATA
+from routes import DATA, SEASON
 from simulation import SPEED
 
 
@@ -20,7 +20,14 @@ def sprite_model():
         if model.is_file():
             config = ort.SessionOptions()
             config.intra_op_num_threads = 2
-            session = ort.InferenceSession(str(model), config, providers=['CPUExecutionProvider'])
+            try:
+                weights = model.read_bytes()
+            except PermissionError:
+                cache = ROOT / '.local' / 'model-cache' / SEASON['assistant_revision'] / model.name
+                if root != DATA or not cache.is_file():
+                    raise RuntimeError('sprite_model_unreadable_run_sync_season')
+                weights = cache.read_bytes()
+            session = ort.InferenceSession(weights, config, providers=['CPUExecutionProvider'])
             names = json.loads((root / 'sprite-model-classes.json').read_text(encoding='utf-8-sig'))
             return session, names
     raise RuntimeError('sprite_model_missing')

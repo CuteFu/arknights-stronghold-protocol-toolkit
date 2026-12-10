@@ -45,6 +45,11 @@ HUD = {'round': (698, 35, 752, 61), 'health': (1186, 34, 1235, 65),
        'upgrade_cost': (560, 778, 600, 806), 'refresh_cost': (1770, 638, 1810, 665)}
 
 
+def is_w_label(name):
+    # The animated rank marker can appear as a separate dot and numeral.
+    return bool(name and re.fullmatch(r'[wW](?:\s*[.·。]?\s*[1IX])?', name))
+
+
 def crop(frame, box):
     x1, y1, x2, y2 = box
     return frame[y1:y2, x1:x2]
@@ -155,7 +160,7 @@ class Observer:
         value = int(words[0])
         return value if lower <= value <= upper else None
 
-    def covenant_layers(self, raw, catalog):
+    def covenant_layers(self, raw, catalog, targets=None):
         frame = adjusted(raw)
         if not self.mode_matches(frame) or rest_theme(frame, self.templates) is None:
             return {}
@@ -174,7 +179,16 @@ class Observer:
                 if name in catalog:
                     labels.append((name, x, 185))
             if labels and len(labels) == len(centers):
-                return self.layer_votes(frame, labels)
+                return self.layer_votes(frame, [v for v in labels if not targets or v[0] in targets])
+        if targets:
+            # Fast event reads avoid full text detection when icons move or overflow.
+            labels = []
+            for x in range(570, 1390, 30):
+                if np.any(abs(edges-(x-39)) <= 4):
+                    key = ''.join(self.read(frame[172:200,x-56:x+56])).strip()
+                    if key in targets:
+                        labels.append((key,x,185))
+            return self.layer_votes(frame, labels)
         # Unknown theme, slide animation or a cropped label.
 
         labels = crop(frame, (420, 157, 1500, 205))
@@ -339,7 +353,7 @@ class Observer:
                 name = (names[0].strip().rstrip('：:·•.。 ').strip() or None) if len(names) == 1 else None
                 if name and re.fullmatch(r'[夕タ][1I]?', name):
                     name = '夕'
-                if name and re.fullmatch(r'[wW][1IX]?', name):
+                if is_w_label(name):
                     name = 'W'
                 if name:
                     name = re.sub(r'(?<=[一-鿿])[:：]1$', '1', name)
@@ -442,7 +456,7 @@ class Observer:
                     return short
         if re.fullmatch(r'[夕タ][1I]?', name):
             return '夕'
-        if re.fullmatch(r'[wW][1IX]?', name):
+        if is_w_label(name):
             return 'W'
         if re.fullmatch(r'[\u3400-\u9fff]', name):
             focused = self.read(crop(frame, (21, 277, 120, 314)))

@@ -9,7 +9,9 @@ import cv2
 import win32process
 from pydantic import BaseModel, Field
 
-from defense import Placement, estimate_coverage, growth_plan
+from mechanics import acquisition, actor_profiles, affiliations
+from combat_analysis import field_bars, wave_report
+from defense import Placement, estimate_coverage, full_board_changes, growth_plan
 from input_session import BUTTONS, target_for
 from deployment import TILES, map_tiles, bench_point, has_preview, usable_tile
 from opening import observe_opening, opening_phase, opening_point, select_difficulty, difficulty_selected
@@ -134,11 +136,15 @@ class Battle:
         if self.simulation != SPEED and state['phase'] == 'rest':
             self.scanner.map_id = state['map_id']
         now = time.monotonic()
-        if state['phase'] == 'combat' and self.ledger.current_round and now - self.last_battle_sample >= 5:
+        if state['phase'] == 'combat' and self.ledger.current_round and now - self.last_battle_sample >= 1.5:
             state['battle_telemetry'] = self.observer.combat_telemetry(frame)
             if not self.simulation.is_leader(self.ledger.current_round):
                 state['battle_telemetry']['boss_hp_fraction_estimate'] = None
-            self.ledger.record('battle_sample', round=self.ledger.current_round, health=state['health'],
+            wave = self.ledger.current_round
+            units = self.ledger.board()['placements']
+            bars = field_bars(adjusted(frame), units, TILES, self.simulation.is_leader(wave))
+            self.ledger.record('battle_sample', round=wave, health=state['health'],
+                               bars=bars, units={p['tile']:p['unit'] for p in units},
                                **state['battle_telemetry'])
             self.last_battle_sample = now
         stable = {k: v for k, v in state.items() if k not in ('recognition_ms', 'battle_telemetry', 'map_source')}
@@ -430,18 +436,20 @@ class Battle:
                                    placements=[placement.model_dump(mode='json') for placement in placements])
                 state['board'] = self.ledger.board()
             report = self.preflight(state)
+            report['previous_battle'] = wave_report(self.ledger, state['round']-1)
             disabled = (self.ledger.latest('opening_intel') or {}).get('covenants', {}).get('disabled', [])
             report.update(reward_history=[dict(round=e['round'],choice=e['choice']) for e in self.ledger.events
                                           if e['event']=='chosen_reward'],
                           opportunities=opportunities(state, self.strategy, disabled), guidance=guidance(self.simulation),
                           state_rev=state['state_rev'])
+            board = placements if placements is not None else [Placement(**p) for p in state['board']['placements']]
+            keys = {c['name'] for c in assistant_data('covenants')['covenants']}
+            layers = self.observer.covenant_layers(self.window.capture(), keys) if board else {}
+            report['observed_layers'] = layers
+            report['field_operators'] = actor_profiles(state['board']['placements'], layers)
             if report.get('boss') and state.get('round'):
-                board = placements if placements is not None else [Placement(**p) for p in state['board']['placements']]
                 forecast = report['coverage'] if self.simulation.is_leader(state['round']) else estimate_coverage(
                     self.catalog, report['map_id'], self.simulation.leader, report['boss']['id'], board, [], self.simulation)
-                keys = {c['name'] for c in assistant_data('covenants')['covenants']}
-                layers = self.observer.covenant_layers(self.window.capture(), keys) if board else {}
-                report['observed_layers'] = layers
                 report['planning'] = growth_plan([p.model_dump() for p in board], [c['name'] for c in state['shop'] if c['name']],
                                                  state['board']['tracked_reserves'], layers, report['boss']['id'], forecast, self.strategy,
                                                  state['board'].get('elite_reserves'), self.simulation, state['round'])
@@ -487,6 +495,8 @@ class Battle:
             held = state['board']['tracked_reserves']
             coverage['boss_swap_options'] = [opt for opt in coverage['boss_swap_options']
                                              if held.get(opt['expected_unit'])]
+            coverage['after_retreat'] = full_board_changes(state, coverage)
+            coverage.pop('open_boss_targets', None)
             if state.get('remaining') == 0:
                 for key in ('deploy_options', 'placement_candidates', 'calibrated_boss_candidates'):
                     coverage[key] = {} if key == 'deploy_options' else []
@@ -519,6 +529,15 @@ class Battle:
                 **self.simulation.info(), 'round': number, 'map_id': map_id, 'boss': boss, 'funds': funds,
                 'remaining': state.get('remaining'), 'board_reviewed': board_reviewed,
                 'alerts': alerts, 'coverage': coverage}
+
+    def read_effect_layers(self, state, frame, targets):
+        if not targets or state['phase'] != 'rest' or not state.get('shop_open'):
+            return {}
+        try:
+            catalog = {c['name'] for c in assistant_data('covenants')['covenants']}
+            return self.observer.covenant_layers(frame, catalog, targets)
+        except (OSError, ValueError, RuntimeError, cv2.error, KeyError):
+            return {}
 
     def record_action(self, request_id, action, before, after, verified):
         funds_before = before['funds']
@@ -1095,6 +1114,10 @@ class Battle:
                     if not allowed:
                         status = 'preflight_needs_review'
                         break
+                    coverage = preflight.get('coverage', {})
+                    self.ledger.record('combat_start', round=state['round'], paths=coverage.get('variants', []),
+                                       unhealed=coverage.get('unhealed_tiles'), board=state['board']['placements'],
+                                       map_id=state.get('map_id'))
                 if action.op == 'confirm_ready' and self.simulation.is_leader(self.ledger.current_round):
                     prior = self.ledger.latest('preflight', self.ledger.current_round)
                     if not prior or not prior.get('allowed'):
@@ -1105,6 +1128,16 @@ class Battle:
                         self.ledger.record('preflight', round=self.ledger.current_round,
                                            report={'status': 'manually_reviewed_confirmation'},
                                            override_reason=reason, allowed=True)
+                targets = set()
+                if action.op == 'buy' and action.expected_unit:
+                    targets.update(acquisition(action.expected_unit, state.get('shop_level'))[0])
+                elif action.op in ('deploy', 'swap', 'retreat', 'sell') and action.expected_unit:
+                    targets.update(affiliations(action.expected_unit))
+                    if action.expected_displaced_unit:
+                        targets.update(affiliations(action.expected_displaced_unit))
+                read_start = time.perf_counter()
+                baseline = self.read_effect_layers(state, frame, targets) if targets else {}
+                before_ms = round((time.perf_counter()-read_start)*1000)
                 before_action = state
                 verified_action = False
                 failure_stage = 'input_or_verification'
@@ -1154,6 +1187,15 @@ class Battle:
                 if verified_action and action.op == 'retreat':
                     self.scanner.field_samples.pop(action.tile, None)
                 self.record_action(request_id, action, before_action, state, verified_action)
+                if verified_action and targets and state.get('round') == before_action.get('round'):
+                    read_start = time.perf_counter()
+                    after_layers = self.read_effect_layers(state, frame, targets)
+                    delta = {key:after_layers[key]-baseline[key] for key in targets
+                             if None not in (baseline.get(key), after_layers.get(key))}
+                    self.ledger.record('effect_layers', round=state['round'], request_id=request_id,
+                        op=action.op, slot=action.slot, unit=action.expected_unit, tile=action.tile,
+                        before=baseline, after=after_layers, delta=delta,
+                        read_ms=before_ms+round((time.perf_counter()-read_start)*1000))
                 state['board'] = self.ledger.board()
                 if state['board']['pending_merges'] and state['phase'] == 'rest' and state.get('shop_open'):
                     self.resolve_merges(state, frame)

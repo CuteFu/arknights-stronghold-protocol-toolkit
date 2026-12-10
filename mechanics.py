@@ -66,6 +66,21 @@ def acquisition(name, level):
     return dict(delta), notes
 
 
+def actor_profiles(board, layers):
+    profiles = assistant_data('operator_profiles')['operators']
+    result = {}
+    for placement in board:
+        name = placement['unit']
+        profile = profiles.get(name, {})
+        prefix = 'elite' if placement.get('elite') else 'normal'
+        stats = profile.get(prefix+'Stats') or {}
+        result[placement['tile']] = dict(unit=name, rank=prefix, equipment=placement.get('equipment', []),
+            catalog_stats={k:stats.get(k) for k in ('atk','hp','def','interval','aspd','block')},
+            skill=profile.get(prefix+'Skill'), triggers=list(triggers(name, prefix=='elite')),
+            observed_layers={key:layers.get(key) for key in sorted(affiliations(name))})
+    return result
+
+
 def mechanism_index():
     rows = {}
     for name, unit in units().items():

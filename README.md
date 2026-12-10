@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="#功能一览">功能一览</a> · <a href="#快速开始">快速开始</a> · <a href="GUIDE.md">操作手册</a> · <a href="AUTONOMY_RESULTS.md">实测记录</a> · <a href="#参考与致谢">参考与致谢</a>
+  <a href="#功能一览">功能一览</a> · <a href="#快速开始">快速开始</a> · <a href="#打开对局看板">对局看板</a> · <a href="GUIDE.md">操作手册</a> · <a href="AUTONOMY_RESULTS.md">实测记录</a> · <a href="#参考与致谢">参考与致谢</a>
 </p>
 
 《明日方舟》**卫戍协议**的单人模拟工具包，适用于官方 Windows PC 客户端。支持**极速模拟**和**标准模拟（规程等级 1–10）**。可以让 DeepSeek 直接跑一局，也可以通过本地 MCP 服务把游戏交给 Codex 等客户端。
@@ -53,10 +53,12 @@
 | --- | --- | --- |
 | 开局 | 核对难度，读取领袖和盟约，按策略名称滚动、核对详情，完成自选编队 | `opening` · `strategy_catalog` · `select_strategy` |
 | 观察 | 读取生命、回合、金币、商店等级、卡价、部署余量，识别候补和场上干员 | `observe` · `scan_state` |
-| 经营 | 购买、刷新、出售候补、升级商店，结合三连、盟约层数和余额评估选择 | `prepare_round` · `apply` |
+| 经营 | 购买、刷新、出售候补、升级商店，比较不同选择对未来三轮预算的影响 | `compare_economy` · `prepare_round` · `apply` |
 | 敌情 | 点开黄色箭头查看本波敌人，查询飞行类型、领袖和候选路线 | `scout_wave` · `inspect_enemy` · `get_round_routes` |
 | 布阵 | 对比换人前后的阻挡、对空和治疗，按格位与朝向估算射程，执行部署、撤退、移动、转向和换位 | `compare_lineup` · `placement_options` · `apply` |
 | 策略与道具 | 查询干员机制、装备和配件，读取背包，处理补给及已支持的主动效果 | `inspect` · `scan_items` · `apply` |
+| 战斗分析 | 对照生命变化、歼敌数、领袖血条曲线和干员血条采样，检查路线缺口、治疗覆盖与疑似离场 | `prepare_round` · `combat_analysis.py` |
+| 对局看板 | 按回合查看部署、候选路线、干员射程、模型决策和操作回执，控制正在运行的 DeepSeek 对局 | `Start-Dashboard.exe` · `dashboard.py` |
 | 复盘 | 查看每轮收支、决策、操作回执和耗时，检索相同版本、模式、等级和模型的历史对局 | `round_ledger` · `past_matches` · `replay.py` |
 
 路线和射程按赛季资料估算。部分地图的格位仍需通过部署预览核实，个别主动策略和道具的二次选择还在校准。具体覆盖范围见[操作手册](GUIDE.md)和[实机验证记录](AUTONOMY_RESULTS.md)。
@@ -118,6 +120,22 @@ args = ["-X", "utf8", "D:/Games/arknights-stronghold-protocol-toolkit/server.py"
 
 想先检查连接，可以只调用 `diagnose()`。进入休整期后，调用 `observe()` 即可查看结构化局面。服务名、模式参数和工具调用顺序见 [Codex Skill](skills/arknights-stronghold-protocol/SKILL.md)。
 
+## 打开对局看板
+
+完成依赖安装和赛季同步后，双击项目根目录的 `Start-Dashboard.exe`，确认 Windows 管理员提示。启动器会打开 [本机看板](http://127.0.0.1:8765/)。看板和游戏输入代理分别启动，回看已有日志只需打开看板。
+
+也可以在普通 PowerShell 窗口运行以下命令，再访问上面的地址。按 `Ctrl+C` 结束此服务。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 dashboard.py
+```
+
+1. 选择一局 DeepSeek 记录，点击回合切换到当时的棋盘。首次使用时，运行一局后就能看到数据。
+2. 点击干员查看基础射程，切换候选路线，核对领袖经过时有几名干员能打到。右侧列出当时的决策、操作回执和耗时。
+3. 跟随正在运行的对局时，可请求暂停、继续或停止。控制在下一次操作检查时生效，暂停期间游戏内计时仍会继续。
+
+看板只监听本机回环地址，从 `.local/` 读取日志。战斗采样可能受遮挡影响，血条消失只标记为疑似离场。详见[战斗反馈与本地看板](GUIDE.md#战斗反馈与本地看板)。
+
 ## 停止与复盘
 
 - **停止操作**　MCP 客户端调用 `stop()` 中断当前批次，结束控制时调用 `end_input_session()`。DeepSeek 运行期间可在另一个终端从项目根目录运行 `New-Item .local/STOP -ItemType File -Force`，程序会在下一次检查时停止。下次启动前移除该标记。
@@ -134,7 +152,7 @@ $log = Get-ChildItem .local/deepseek-*.jsonl | Sort-Object LastWriteTime -Descen
 
 一轮 DeepSeek Flash 测试记录了 **14 局、158 个回合、3 局通关**，其中包含调试后继续的对局。标准模拟 1–10 级均有实测记录。末局极速模拟的 9 个回合平均用时 **36.36 秒**，最慢 **62.70 秒**，最终止步领袖战。这里统计的是从休整到进入战斗的时间，样本来自单人模式。
 
-[逐局实测与局限](AUTONOMY_RESULTS.md) · [单模型决策计划](MODEL_AUTONOMY_PLAN.md) · [功能与验收记录](ROADMAP.md) · [本地看板开发预览](GUIDE.md#开发预览)
+[逐局实测与局限](AUTONOMY_RESULTS.md) · [单模型决策计划](MODEL_AUTONOMY_PLAN.md) · [功能与验收记录](ROADMAP.md) · [战斗反馈与本地看板](GUIDE.md#战斗反馈与本地看板)
 
 ## 参考与致谢
 

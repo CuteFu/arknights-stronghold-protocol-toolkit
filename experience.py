@@ -28,6 +28,25 @@ def read_runs(path, current_run, mode_id):
     return runs
 
 
+def strategy_evidence(path, current_run, mode_id, model):
+    """Count each completed, reviewed match once. A settlement cannot prove causation."""
+    counts = defaultdict(Counter)
+    if Path(path).exists():
+        for rows in read_runs(path, current_run, mode_id).values():
+            end = next((e for e in rows if e['event']=='settlement'), None)
+            snapshots = [e for e in rows if e['event']=='decision_snapshot']
+            reviews = [e for e in rows if e['event']=='reflection']
+            if not end or not snapshots or not reviews or not end.get('outcome'):
+                continue
+            if any(e.get('model')!=model for e in snapshots+reviews) or not all(e.get('eligible') for e in reviews):
+                continue
+            name = snapshots[-1].get('strategy')
+            if name:
+                counts[name][end['outcome']] += 1
+    return {name: dict(samples=sum(c.values()), results=dict(c), mixed=len(c)>1)
+            for name,c in counts.items()}
+
+
 def similar(ledger, number, boss=None, strategy=None, pool=(), model=None, map_id=None):
     if not ledger.path.is_file():
         return []
@@ -44,6 +63,8 @@ def similar(ledger, number, boss=None, strategy=None, pool=(), model=None, map_i
         sample = history[-1]
         if model and any(e.get('model') != model for e in rows if e['event'] == 'decision_snapshot'):
             continue
+        if model and not any(e['event']=='reflection' and e.get('eligible') and e.get('model')==model for e in rows):
+            continue
         if model and any(e['event']=='reflection' and not e.get('eligible') for e in rows):
             continue
         note = next((e for e in rows if e['event'] == 'reflection' and model and e.get('model') == model
@@ -57,7 +78,7 @@ def similar(ledger, number, boss=None, strategy=None, pool=(), model=None, map_i
         score = int(bool(map_id and map_id == sample.get('map_id'))) + 5*same_boss + 3*same_plan + len(shared) + len(common)
         candidates.append((score, sample['at'], {
             'run': run, 'model': sample.get('model', 'unknown'), 'map_id': sample.get('map_id'),
-            'hypothesis': note['note'] if note else None, 'boss': sample.get('boss'), 'strategy': sample.get('strategy'),
+            'hypothesis': note['note'] if note else None, 'verified_round': note.get('evidence') if note else None, 'boss': sample.get('boss'), 'strategy': sample.get('strategy'),
             'shared_units': sorted(shared), 'common_pool': sorted(filter(None, common)),
             'different_units': sorted(set(sample['units']) - board), 'same_boss': same_boss,
             'same_strategy': same_plan, 'round': number,
@@ -70,6 +91,11 @@ def similar(ledger, number, boss=None, strategy=None, pool=(), model=None, map_i
         opposite = next((e for e in ordered[3:] if e['outcome'] and e['outcome'] != best[0]['outcome']), None)
         if opposite:
             best[-1] = opposite
+    for entry in best:
+        matched = [r for r in ordered if r['strategy']==entry['strategy'] and r['boss']==entry['boss']]
+        outcomes = Counter(r['outcome'] for r in matched if r['outcome'])
+        entry['same_strategy_boss'] = dict(samples=sum(outcomes.values()), outcomes=dict(outcomes),
+                                           mixed=len(outcomes)>1, basis='同轮同领袖同策略的整局结局，不能推断因果')
     return best
 
 
@@ -83,7 +109,7 @@ def review_facts(ledger):
         if not confirmed:
             continue
         rows.append(dict(round=n, purchases=[p['name'] for p in row['purchases']], actions=dict(Counter(confirmed)),
-                         unverified=len(row['actions']) - len(confirmed), plan=snapshot.get('plan'),
+                         combat=row.get('combat'), unverified=len(row['actions']) - len(confirmed), plan=snapshot.get('plan'),
                          spent=row['confirmed_spend'], balance=row.get('funds_before_ready'),
                          unexplained=row.get('unattributed_delta'), alerts=row.get('preflight', {}).get('alerts'),
                          remaining=row.get('remaining_before_ready'), reason=row.get('ready_override_reason')))

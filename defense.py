@@ -61,6 +61,37 @@ def route_cells(route):
     return cells
 
 
+def contact_windows(variant, damage, speed):
+    """Distance sampled along one catalog pass. Travel time excludes stops and spawn delay."""
+    paths = []
+    for route in variant['routes']:
+        if not route['boss']:
+            continue
+        distance = 0.0
+        spans = {}
+        for segment in route['segments']:
+            for a,b in zip(segment,segment[1:]):
+                dx, dy = b['col']-a['col'], b['row']-a['row']
+                length = math.hypot(dx,dy)
+                if not length:
+                    continue
+                steps = math.ceil(length*8)
+                for i in range(steps):
+                    fraction = (i+.5)/steps
+                    cell = math.floor(a['col']+dx*fraction), math.floor(a['row']+dy*fraction)
+                    for tile, area in damage.items():
+                        if cell in area:
+                            span = spans.setdefault(tile, [distance, 0.0])
+                            span[1] += length/steps
+                    distance += length/steps
+        paths.append(dict(patrol=route.get('patrol'), approximate=route.get('approx'),
+            travel_seconds=round(distance/speed,2) if speed else None,
+            by_tile={tile:dict(first_seconds=round(start/speed,2) if speed else None,
+                              contact_seconds=round(length/speed,2) if speed else None,
+                              distance=round(length,2)) for tile,(start,length) in spans.items()}))
+    return paths
+
+
 def attack_cells(range_offsets, cell, facing):
     steps = FACINGS.index(facing)
     result = set()
@@ -141,6 +172,7 @@ def estimate_coverage(catalog, map_id, number, boss_id, placements, candidates, 
     all_ground = set()
     all_air = set()
     all_boss = set()
+    speed = next((e.get('speed') for e in assistant_data('enemies') if e['id']==boss_id), None) if boss_id else None
     for variant in routes['variants']:
         air_paths = [route_cells(r) for r in variant['routes'] if r['motion'] == 'fly' and not r['boss']]
         ground_paths = [route_cells(r) for r in variant['routes'] if r['motion'] == 'walk' and not r['boss']]
@@ -169,6 +201,9 @@ def estimate_coverage(catalog, map_id, number, boss_id, placements, candidates, 
             'ground_paths': [{'total_cells': len(path),
                               'blockers': sorted(tile for tile in blockers if positions[tile] in path)}
                              for path in ground_paths],
+            'boss_travel': contact_windows(variant, damage, speed) if boss_id else [],
+            'stationary_spots': variant['bossSpots'],
+            'unhealed_boss_attackers': sorted(t for t,cells in damage.items() if cells & boss_cells and positions[t] not in healing),
             'boss_targets': sorted(tile for tile, cells in damage.items() if cells & boss_cells),
             'boss_route_or_hitbox_known': bool(boss_cells)})
 
@@ -253,11 +288,13 @@ def estimate_coverage(catalog, map_id, number, boss_id, placements, candidates, 
                     if info['boss_cells'] > deployed[placement.tile].get('boss_cells', 0):
                         options.append(dict(op='move', tile=placement.tile, expected_unit=placement.unit,
                                             destination=tile['id'], facing=facing, after=info,
-                                            before=deployed[placement.tile], healed=tuple(tile['grid']) in healing))
+                                            before=deployed[placement.tile], was_healed=positions[placement.tile] in healing,
+                                            healed=tuple(tile['grid']) in healing))
                 if options:
                     moves.append(max(options, key=lambda opt: (opt['after']['boss_cells'], opt['after']['air_cells'])))
     suggestions_by_unit = {}
     swap_options = []
+    extra_targets = []
     occupied = {p.tile: p.unit for p in placements}
     for name in sorted(set(candidates)):
         profile = profiles['operators'].get(name, {})
@@ -288,6 +325,9 @@ def estimate_coverage(catalog, map_id, number, boss_id, placements, candidates, 
                         swap_options.append({'op': 'swap', 'expected_unit': name, 'expected_displaced_unit': old,
                                              'tile': tile['id'], 'facing': facing, 'score': score, **info})
                     continue
+                if info.get('boss_cells'):
+                    extra_targets.append(dict(unit=name,tile=tile['id'],facing=facing,
+                                              healed=tuple(tile['grid']) in healing,**info))
                 ranked.append({'tile': tile['id'], 'facing': facing, 'score': score, **info})
         suggestions_by_unit[name] = sorted(ranked, key=lambda v: -v['score'])[:2]
     options = []
@@ -323,12 +363,34 @@ def estimate_coverage(catalog, map_id, number, boss_id, placements, candidates, 
             'unknown_placements': uncertain, 'deployed_ranges': deployed,
             'candidate_count': counts, 'expand_with': 'placement_options', 'summary_limit_per_unit': 2,
             'deploy_options': suggestions_by_unit, 'boss_moves': moves,
+            'open_boss_targets': extra_targets,
             'boss_swap_options': sorted(swap_options, key=lambda v: -v['score']),
             'unhealed_tiles': sorted(tile for tile, cell in positions.items() if cell not in healing),
             'placement_candidates': sorted(options, key=lambda hint: -hint['score'])[:5],
             'calibrated_boss_candidates': sorted(boss_options, key=lambda hint: -hint['score']),
             'mode_id': simulation.id, 'boss_layout': simulation.is_leader(number), 'catalog_terrain_changes': terrain_changes,
             'camera_calibrated_for_boss': False}
+
+
+def full_board_changes(state, coverage):
+    """Describe independent release and recruitment choices for a full leader board."""
+    bench = state['board']['tracked_reserves']
+    if not coverage.get('boss_layout') or state.get('remaining') != 0 or sum(bench.values()) >= 10:
+        return None
+    tiles = state.get('deployment_tiles', {})
+    joins = [row for row in coverage.get('open_boss_targets', [])
+             if bench.get(row['unit']) and row['tile'] in tiles]
+    if not joins:
+        return None
+    blocks = {tile for variant in coverage['variants'] for path in variant['ground_paths']
+              for tile in path['blockers']}
+    releases = []
+    for p in state['board']['placements']:
+        tile = p['tile']
+        releases.append(dict(tile=tile, unit=p['unit'], on_ground_route=tile in blocks,
+                             current_coverage=coverage['deployed_ranges'].get(tile)))
+    return dict(release_options=releases, additional_attackers=joins,
+                instructions='可保留现有领袖输出，单独retreat其他干员。复读剩余部署和候补后再deploy。比较撤下者的治疗、阻挡、对空及盟约损失。')
 
 
 def growth_plan(board, offers, reserves, layers, boss_id, coverage, strategy=None, elite_reserves=None,
@@ -353,7 +415,8 @@ def growth_plan(board, offers, reserves, layers, boss_id, coverage, strategy=Non
                         'new_bonds_if_added': sorted(k for k in bonds(name) if name not in deployed
                                                     and counts.get(k, 0)+1 == required.get(k)),
                         'active_bonds': sorted(bonds(name) & active)}
-    result = {'active_estimate': sorted(active), 'growth': growth}
+    result = {'active_estimate': sorted(active), 'growth': growth,
+              'activation_progress': {k:[v, required[k]] for k,v in counts.items() if v}}
     enemy = next((e for e in assistant_data('enemies') if e['id'] == boss_id), None)
     if not enemy or not enemy.get('hp') or not coverage.get('variants'):
         return result
@@ -387,9 +450,29 @@ def growth_plan(board, offers, reserves, layers, boss_id, coverage, strategy=Non
     for variant in coverage['variants']:
         dps = {p['tile']: output(p['unit'], p.get('elite')) for p in board if p['tile'] in variant['boss_targets']}
         total = sum(dps.values())
-        projections.append({'by_tile_dps': dps, 'continuous_seconds_needed': round(hp/total, 1) if total else None,
+        passes = []
+        for path in variant.get('boss_travel', []):
+            if path['travel_seconds'] is not None:
+                estimate = sum(dps.get(tile,0)*window['contact_seconds'] for tile,window in path['by_tile'].items())
+                passes.append(dict(damage=round(estimate), remaining_hp=max(0,round(hp-estimate))))
+        alternatives = []
+        if variant.get('stationary_spots') and len(coverage['variants']) == 1:
+            recruits = (coverage.get('after_retreat') or {}).get('additional_attackers', [])
+            for unit in sorted({c['unit'] for c in recruits}):
+                gain = output(unit, bool(elite_reserves.get(unit)))
+                destinations = sorted({c['tile'] for c in recruits if c['unit']==unit})
+                alternatives.append(dict(unit=unit, open_tiles=destinations,
+                    keep_attackers_dps=round(total+gain,1),
+                    replace_dps={tile:round(total-old+gain,1) for tile,old in dps.items()
+                                 if any(c['tile']==tile and c['expected_unit']==unit
+                                        for c in coverage.get('boss_swap_options', []))}))
+        projections.append({'by_tile_dps': dps, 'one_pass_estimates': passes,
+                            'additional_or_replace': alternatives,
+                            'unhealed_attackers': variant.get('unhealed_boss_attackers', []),
+                            'damage_gap_60s': max(0,round(hp-total*60)), 'continuous_seconds_needed': round(hp/total, 1) if total else None,
                             'damage_60s': round(total*60), 'damage_120s': round(total*120)})
     result.update(boss_hp=hp, armor=armor, resistance=res, projections=projections,
+                  mechanics=enemy.get('abilities'), travel_basis='按资料移动速度估算单次经过，起点为开始移动，停留、阻挡和循环另计。',
                   candidate_dps_if_in_range={n: output(n, bool(elite_reserves.get(n))) for n in growth},
-                  basis='持续单目标估算，按职业推定伤害，含技能系数及部分盟约。未扣除转火、阵亡、移动、阶段减伤。')
+                  basis='持续单目标估算，按职业推定伤害，含技能系数及部分盟约。增员假设撤下未覆盖领袖的单位且增益不变。未扣除转火、阵亡、移动、阶段减伤。')
     return result
